@@ -21,188 +21,13 @@ Usage:
 
 import csv
 import sys
-from collections import defaultdict, deque
 from pathlib import Path
+
+import noc_model as nm
 
 ROOT = Path(__file__).resolve().parent.parent
 K = 4
-N = K * K
 CEILING = 0.8
-
-
-def coords(i):
-    return i % K, i // K
-
-
-def idx(x, y):
-    return y * K + x
-
-
-def traffic_matrix(name):
-    """Destination functions from GarnetSyntheticTraffic.cc."""
-    T = {}
-    for s in range(N):
-        if name == "uniform_random":
-            for d in range(N):
-                T[(s, d)] = 1.0 / N
-            continue
-        x, y = coords(s)
-        d = {
-            "transpose": idx(y, x),
-            "bit_complement": idx(K - x - 1, K - y - 1),
-            "tornado": idx((x + K // 2 - 1) % K, y),
-            "neighbor": idx((x + 1) % K, y),
-            "shuffle": s * 2 if s < N // 2 else s * 2 - N + 1,
-            "bit_reverse": int(format(s, f"0{N.bit_length() - 1}b")[::-1], 2),
-            "bit_rotation": s // 2 if s % 2 == 0 else s // 2 + N // 2,
-        }[name]
-        T[(s, d)] = 1.0
-    return T
-
-
-def grid(wrap):
-    G = defaultdict(set)
-    for i in range(N):
-        x, y = coords(i)
-        for dx, dy in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
-            a, b = x + dx, y + dy
-            if wrap:
-                a, b = a % K, b % K
-            if 0 <= a < K and 0 <= b < K:
-                G[i].add(idx(a, b))
-    return G, list(range(N))
-
-
-def ring():
-    G = defaultdict(set)
-    for i in range(N):
-        G[i].add((i + 1) % N)
-        G[(i + 1) % N].add(i)
-    return G, list(range(N))
-
-
-def tree():
-    """Binary tree in heap order; leaves N-1 .. 2N-2 are the endpoints."""
-    G = defaultdict(set)
-    for c in range(1, 2 * N - 1):
-        p = (c - 1) // 2
-        G[c].add(p)
-        G[p].add(c)
-    return G, list(range(N - 1, 2 * N - 1))
-
-
-TOPOLOGIES = {"Mesh_XY": grid(False), "Torus": grid(True), "Ring": ring(), "Tree": tree()}
-
-
-def bfs(G, s):
-    dist, count, q = {s: 0}, {s: 1}, deque([s])
-    while q:
-        u = q.popleft()
-        for v in G[u]:
-            if v not in dist:
-                dist[v], count[v] = dist[u] + 1, 0
-                q.append(v)
-            if dist[v] == dist[u] + 1:
-                count[v] += count[u]
-    return dist, count
-
-
-def even_split_loads(G, ep, T):
-    load = defaultdict(float)
-    for (s, d), w in T.items():
-        if s == d:
-            continue
-        a, b = ep[s], ep[d]
-        ds, cs = bfs(G, a)
-        dd, cd = bfs(G, b)
-        for u in G:
-            for v in G[u]:
-                if ds[u] + 1 + dd[v] == ds[b]:
-                    load[(u, v)] += w * cs[u] * cd[v] / cs[b]
-    return load
-
-
-def dimension_order_paths(s, d, wrap):
-    """X then Y. On a torus take the shorter direction; split exact ties."""
-    def legs(a, b):
-        if a == b:
-            return [[]]
-        if not wrap:
-            return [[1 if b > a else -1] * abs(b - a)]
-        fwd, bwd = (b - a) % K, (a - b) % K
-        if fwd != bwd:
-            return [[1] * fwd] if fwd < bwd else [[-1] * bwd]
-        return [[1] * fwd, [-1] * bwd]
-
-    (x, y), (dx, dy) = coords(s), coords(d)
-    paths = []
-    for lx in legs(x, dx):
-        for ly in legs(y, dy):
-            p, cx, cy = [s], x, y
-            for step in lx:
-                cx = (cx + step) % K
-                p.append(idx(cx, cy))
-            for step in ly:
-                cy = (cy + step) % K
-                p.append(idx(cx, cy))
-            paths.append(p)
-    return paths
-
-
-def routed_loads(topo, T):
-    G, ep = TOPOLOGIES[topo]
-    if topo in ("Ring", "Tree"):
-        return even_split_loads(G, ep, T)
-    load = defaultdict(float)
-    for (s, d), w in T.items():
-        if s == d:
-            continue
-        paths = dimension_order_paths(s, d, topo == "Torus")
-        for p in paths:
-            for e in zip(p, p[1:]):
-                load[e] += w / len(paths)
-    return load
-
-
-def from_load(load):
-    return min(1.0, 1.0 / max(load.values())) if load else 1.0
-
-
-def avg_hops(topo, T):
-    G, ep = TOPOLOGIES[topo]
-    total = 0.0
-    for (s, d), w in T.items():
-        total += w * bfs(G, ep[s])[0][ep[d]]
-    return total / sum(T.values())
-
-
-def path_length_bound(topo, T):
-    G, _ = TOPOLOGIES[topo]
-    capacity = sum(len(G[u]) for u in G)
-    h = avg_hops(topo, T)
-    return min(1.0, capacity / (N * h)) if h > 0 else 1.0
-
-
-def cuts(topo):
-    """Candidate bisections as (set of endpoint indices on one side, links per direction)."""
-    if topo in ("Mesh_XY", "Torus"):
-        per = K * (2 if topo == "Torus" else 1)
-        return [({i for i in range(N) if coords(i)[0] < K // 2}, per),
-                ({i for i in range(N) if coords(i)[1] < K // 2}, per)]
-    if topo == "Ring":
-        return [({(i + o) % N for i in range(N // 2)}, 2) for o in range(N // 2)]
-    return [(set(range(N // 2)), 1)]
-
-
-def bisection_bound(topo, T):
-    best = 1.0
-    for side, cap in cuts(topo):
-        fwd = sum(w for (s, d), w in T.items() if s in side and d not in side)
-        bwd = sum(w for (s, d), w in T.items() if s not in side and d in side)
-        if max(fwd, bwd) > 0:
-            best = min(best, cap / max(fwd, bwd))
-    return best
-
 
 MODELS = [
     ("pathlen", "Average-path-length bound (Singla 2014)"),
@@ -217,17 +42,15 @@ def evaluate(path):
     rows = []
     for r in csv.DictReader(open(path)):
         topo, pat = r["topology"], r["pattern"]
-        G, ep = TOPOLOGIES[topo]
-        T = traffic_matrix(pat)
-        routed = from_load(routed_loads(topo, T))
+        routed = nm.routed_saturation(topo, pat, K)
         rows.append({
             "topology": topo,
             "pattern": pat,
             "sim": float(r["simulated_saturation"]),
             "deadlock": r["deadlock_rate"] != "",
-            "pathlen": path_length_bound(topo, T),
-            "bisection": bisection_bound(topo, T),
-            "betweenness": from_load(even_split_loads(G, ep, T)),
+            "pathlen": nm.path_length_bound(topo, pat, K),
+            "bisection": nm.bisection_bound(topo, pat, K),
+            "betweenness": nm.betweenness_saturation(topo, pat, K),
             "routed": routed,
             "routed_cap": min(routed, CEILING),
         })

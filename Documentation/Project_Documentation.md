@@ -89,7 +89,7 @@ We compute the busiest link under the **actual** routing rule, predict saturatio
 | | Question | After Milestone 1 |
 |---|---|---|
 | **RQ1** | At low load, does hop count explain latency? | **Yes** — R² = 1.00 |
-| **RQ2** | Can we predict saturation from the graph **plus routing**? | **Mostly** — ~5% mean error; fails under deadlock / heavy contention |
+| **RQ2** | Can we predict saturation from the graph **plus routing**? | **Mostly** — mean absolute error ≈ 0.08 (≈10%); fails under deadlock / heavy contention |
 | **RQ3** | Which properties explain win/lose per pattern, where does the model fail, and how do real chips relate? | **Open** — uniform order known; full write-up left |
 
 Related follow-ups: match predicted hotspot links to Garnet link utilization; performance per wire / router cost.
@@ -115,7 +115,7 @@ Related follow-ups: match predicted hotspot links to Garnet link utilization; pe
 | Diameter | 6 | 4 | 8 | 8 |
 | Avg hops | 2.67 | 2.13 | 4.27 | 6.53 |
 | Bisection | 4 | 8 | 2 | 1 |
-| Status | Built-in | Ours (watch deadlock) | Ours (**needs dateline**) | Ours |
+| Status | Built-in | Ours (no deadlock seen yet) | Ours (**needs dateline**) | Ours |
 
 Industry flavor: Mesh ≈ many CPU meshes; Torus ≈ TPU-style pods; Ring ≈ older Intel rings; Tree ≈ simplified hierarchical / fat-tree idea.
 
@@ -222,7 +222,7 @@ Predicted vs simulated saturation (packets/core/cycle). Higher is better. Format
 
 † Deadlock (not true capacity). ‡ Tornado ≡ neighbor at N = 16.
 
-Mean absolute error ≈ **5.3%** when the network is deadlock-free. Exact hits on Tree and Mesh bit-complement.
+Mean absolute error ≈ **0.08** (≈10% relative to Θ\*) over the 27 deadlock-free cells. Exact hits on Tree and Mesh bit-complement. The largest misses are Θ\* = 1 cases (router contention, and the 0.8 injection ceiling where the sweep ends).
 
 ### Uniform traffic order (simulated)
 
@@ -230,14 +230,14 @@ Mean absolute error ≈ **5.3%** when the network is deadlock-free. Exact hits o
 Tree 0.225  <  Ring 0.275†  <  Mesh 0.625  <  Torus 0.75
 ```
 
-Same order as bisection width (1, 2, 4, 8). Winner still depends on traffic: under neighbor traffic Mesh ≈ Torus; under bit-complement Torus handles about **1.6×** more load than Mesh.
+Same order as bisection width (1, 2, 4, 8). Winner still depends on traffic: under neighbor traffic Mesh ≈ Torus; under bit-complement Torus handles at least **1.6×** more load than Mesh (Torus hits the 0.8 sweep ceiling).
 
 ### Takeaways
 
 1. Light traffic → hops decide.  
 2. Heavy traffic → busiest link / bisection decide; the pattern picks the winner.  
 3. The graph is strong but incomplete — see next section.  
-4. Next: fix Ring/Torus deadlock, finish RQ3, map to real chips.
+4. Next: fix Ring deadlock (Torus has not deadlocked in our runs), finish RQ3, map to real chips. Full plan: [Milestone_2.md](Milestone_2.md).
 
 ---
 
@@ -264,6 +264,8 @@ These gaps are part of the story for RQ3, not just bugs to hide.
 - Milestone 0 and Milestone 1 reports under `Documentation/`
 
 ### Left (toward early December)
+
+The detailed, current plan (phases, checklists, related work) is in [Milestone_2.md](Milestone_2.md). Summary:
 
 | Priority | Item |
 |---|---|
@@ -431,7 +433,8 @@ Prefer `scripts/sweep.py` over hand-built commands — it symlinks `topologies/`
 ```
 topologies/          Ring.py, Torus.py, Tree.py
 scripts/sweep.py     parallel Garnet sweeps → results/
-analysis/            channel-load model + plots
+analysis/            noc_model.py (shared model) + analysis and plot scripts
+requirements.txt     Python packages for analysis/ (use a .venv)
 figures/             networks.png, prelim_results.png
 results/             prelim_fine.csv, saturation_summary.csv, runs/
 Documentation/       this file, milestones

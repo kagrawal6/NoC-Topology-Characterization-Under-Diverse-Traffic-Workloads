@@ -2,3 +2,4 @@
 *.log
 results/runs/
 __pycache__/
+.venv/

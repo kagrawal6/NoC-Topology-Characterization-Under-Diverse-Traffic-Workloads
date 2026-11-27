@@ -206,6 +206,9 @@ by the prediction instead; both are fine as long as we say which one we use.
 
 Fix these before anything else (Phase 0). They are factual.
 
+Status (Nov 26): items 1, 2, 3, 5 `[x]` fixed in Phase 0. Item 4 `[ ]` (slides).
+Items 6 to 9 `[ ]` apply to the final report (`Documentation/milestone 2/Milestone_2.tex`).
+
 1. **Hop sanity check: "within about 7%" is wrong; it is within ~1%.**
    `Milestone_1.tex` line 238 currently says "They match in rank order and stay
    within about 7%". Garnet's uniform-random traffic can pick the source as its own
@@ -237,8 +240,9 @@ Fix these before anything else (Phase 0). They are factual.
    behavior" reads awkwardly. Suggest: "Throughput collapses from 0.25 to 0.005
    flits/node/cycle, consistent with deadlock: packets travelling both ways around
    the ring hold buffers the other direction needs."
-9. **Conclusion contains the Steve / Kushal role split.** Fine for Milestone 1; for the
-   final report replace with a short contributions note only if the rubric asks for it.
+9. **Conclusion contains the Steve / Kushal role split.** Fine for Milestone 1. The
+   final report has its own required "Contributions and Lessons Learned" section, so
+   move it there and update it to what each of us actually did.
 
 ---
 
@@ -388,7 +392,36 @@ Phases are ordered by dependency, but Phases 1 to 4 have two parallel tracks:
 
 Both of us work on everything at the end (Phase 5).
 
-### Phase 0: Correctness and hygiene (half a day)
+### Phase 0: Correctness and hygiene (half a day) — `[x]` done Nov 26
+
+What was done:
+
+- 0.1 / 0.3: `Milestone_1.tex` hop line now says it agrees within 1% after scaling by
+  15/16 for self-addressed packets; "(and Torus)" removed from the conclusion;
+  bit-complement says "at least 1.6x". PDF rebuilt. Items 6 to 9 in Section 4 (tense,
+  RQ3 method, deadlock wording, roles) are left for the final report, not the
+  submitted Milestone 1.
+- 0.2: README and `Project_Documentation.md` now say MAE ≈ 0.08 (≈10%); Torus marked
+  "no deadlock seen yet"; pointer to this file added.
+- 0.4: `requirements.txt` added; README setup uses a `.venv`; `.venv/` ignored. Tested
+  with Python 3.14 (matplotlib 3.11.2, networkx 3.7, numpy 2.5.5, pandas 3.1.1,
+  scipy 1.18.1).
+- 0.5: `.DS_Store` untracked; presentation renamed to
+  `Documentation/Milestone_1_Presentation.pdf`; gem5 submodule set to
+  `ignore = untracked`. The two Milestone 1 PDFs are **not** duplicates:
+  `Documentation/Milestone_1.pdf` is the submitted (pdfTeX) version and was kept as the
+  record; `Latex_files/Milestone_1/Milestone_1.pdf` is built from the corrected source.
+- 0.6: `analysis/noc_model.py` holds the shared traffic patterns (all 8), topologies,
+  routing functions, link loads, and the five predictors, parameterized by k (standard
+  library only). `prelim_results.py`, `prelim_channel_load.py`, and
+  `baseline_comparison.py` import it. `plot_networks.py` only draws NetworkX graphs and
+  was left alone. Verified: `saturation_summary.csv`, the baseline comparison output,
+  and `prelim_results.png` are byte-identical to before; `prelim_channel_load.py` gained
+  a `bit_rotation` column.
+- 0.7: `prelim_results.py` now prints "27 cells (no tornado, no deadlock): MAE = 0.077,
+  mean error relative to prediction = 10.0%, relative to simulation = 12.4%".
+- Not done here: Milestone 1 slides (Section 4, item 4) are a PDF export; fix in the
+  slide source if they are reused.
 
 | # | Task | Priority | Done when |
 |---|---|---|---|
@@ -438,8 +471,9 @@ Both of us work on everything at the end (Phase 5).
 | 4.3 | **Many-to-few traffic** | NICE | Garnet's `--single-dest-id` only makes everyone send to one node (trivial 1/N limit). A real many-to-few pattern (k memory-controller nodes) needs a new case in `GarnetSyntheticTraffic.cc`. Same rebuild as 1.5 / 3.3. |
 | 4.4 | **Cost-normalized comparison** | NICE | Saturation per link, per router port, or per unit of wire length (from 2.3). |
 
-**64-core preview (task 4.1).** 8x8 Mesh, analytical only (no gem5 yet), computed by
-importing `analysis/baseline_comparison.py` with K = 8:
+**64-core preview (task 4.1).** 8x8 Mesh, analytical only (no gem5 yet), from the
+"Mesh, XY (DOR)" and "Mesh, all-min-paths split" rows of
+`analysis/prelim_channel_load.py`:
 
 | Pattern | XY routing (ours) | Betweenness | Ratio |
 |---|---|---|---|

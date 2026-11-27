@@ -235,8 +235,10 @@ $\Theta^{*}$ from RQ2.
 
 To check that gem5 built the same networks we analyzed as graphs, we
 compare average hops under uniform traffic to Table~\ref{tab:graph}.
-They match in rank order and stay within about 7\%, so the simulated
-wiring is consistent with the graph (Sanity check).
+Uniform random traffic also sends some packets to their own source
+(0 hops), so we scale the table values by 15/16. They then agree
+within 1\%, so the simulated wiring is consistent with the graph
+(sanity check).
 
 
 \subsection{Preliminary Results}
@@ -313,7 +315,7 @@ Under uniform traffic (Fig.~\ref{fig:results}(A)), the networks clog
 in this order: Tree ($0.225$), Ring ($0.275$, deadlock), Mesh ($0.625$),
 Torus ($0.75$). That is the same order as bisection width in
 Table~\ref{tab:graph} (1, 2, 4, 8 links). Which topology is best also
-depends on the traffic: for nearby (neighbor) traffic, Mesh and Torus tie at $0.80$; for cross-chip (bit-complement) traffic, Torus handles about
+depends on the traffic: for nearby (neighbor) traffic, Mesh and Torus tie at $0.80$; for cross-chip (bit-complement) traffic, Torus handles at least
 $1.6\times$ more load because wrap-around links give packets a shorter
 path across the chip.
 
@@ -342,7 +344,7 @@ next.
 
 Our project focuses on the impact of structural properties and traffic patterns on NoC's latency and throughput. Our preliminary results showed that at low injection rates, latency is significantly correlated with path length, while at high injection rates, the busiest links fill up, and the network saturates.
 
-For the final presentation, we plan to perform any additional set of simulations of throughput and latency as needed and further analyze the relationship between graph properties and measured performance. We also plan to investigate the type of NoC topology and the design choices of modern processors and accelerators. In addition, we need to resolve the Ring (and Torus) deadlock and re-running those cases. Steve will continue developing the graph-metric and stats.txt parser script and focus on Mesh and Torus topology analysis. Kushal will continue to develop the sweep script and Ring and Tree topology analysis. Both members will work together on the final comparison, real-world case study, presentation, and report.
+For the final presentation, we plan to perform any additional set of simulations of throughput and latency as needed and further analyze the relationship between graph properties and measured performance. We also plan to investigate the type of NoC topology and the design choices of modern processors and accelerators. In addition, we need to resolve the Ring deadlock and re-run those cases. Steve will continue developing the graph-metric and stats.txt parser script and focus on Mesh and Torus topology analysis. Kushal will continue to develop the sweep script and Ring and Tree topology analysis. Both members will work together on the final comparison, real-world case study, presentation, and report.
 
 
 \begin{thebibliography}{00}
