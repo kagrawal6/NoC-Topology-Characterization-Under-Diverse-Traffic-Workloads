@@ -29,7 +29,7 @@ CONFIG = ROOT / "scripts" / "garnet_synth.py"
 RUN_DIR = ROOT / "results" / "runs"
 
 TOPOLOGIES = ["Mesh_XY", "Torus", "Ring", "Tree"]
-GRID_TOPOLOGIES = {"Mesh_XY", "Torus"}
+GRID_TOPOLOGIES = {"Mesh_XY", "Torus", "TorusUnfolded", "TorusFolded"}
 TICKS_PER_CYCLE = 1000  # 1 ps ticks, 1 GHz clocks
 PATTERNS = [
     "uniform_random",

@@ -7,6 +7,8 @@ from m5.params import *
 # Router i hosts cache i and directory i. X links have weight 1 and Y links
 # weight 2 (same convention as Mesh_XY), so table routing resolves X first.
 # No dateline VCs: the wraparound rings can deadlock near saturation.
+# Every link takes --link-latency cycles; TorusUnfolded and TorusFolded
+# override int_latency() to model physical wire lengths.
 
 
 class Torus(SimpleTopology):
@@ -14,6 +16,11 @@ class Torus(SimpleTopology):
 
     def __init__(self, controllers):
         self.nodes = controllers
+
+    def int_latency(self, options, span):
+        """Cycles on a router-to-router link spanning `span` tiles when the
+        torus is drawn flat (1 for neighbor links, k - 1 for wraparound)."""
+        return options.link_latency
 
     def makeTopology(self, options, network, IntLink, ExtLink, Router):
         num_routers = options.num_cpus
@@ -48,7 +55,7 @@ class Torus(SimpleTopology):
 
         int_links = []
 
-        def add(src, dst, out_dir, in_dir, weight):
+        def add(src, dst, out_dir, in_dir, weight, span):
             nonlocal link_count
             int_links.append(
                 IntLink(
@@ -57,7 +64,7 @@ class Torus(SimpleTopology):
                     dst_node=routers[dst],
                     src_outport=out_dir,
                     dst_inport=in_dir,
-                    latency=link_latency,
+                    latency=self.int_latency(options, span),
                     weight=weight,
                 )
             )
@@ -66,12 +73,14 @@ class Torus(SimpleTopology):
         for row in range(num_rows):
             for col in range(num_cols):
                 here, east = rid(row, col), rid(row, col + 1)
-                add(here, east, "East", "West", 1)
-                add(east, here, "West", "East", 1)
+                span = num_cols - 1 if col == num_cols - 1 else 1
+                add(here, east, "East", "West", 1, span)
+                add(east, here, "West", "East", 1, span)
         for row in range(num_rows):
             for col in range(num_cols):
                 here, north = rid(row, col), rid(row + 1, col)
-                add(here, north, "North", "South", 2)
-                add(north, here, "South", "North", 2)
+                span = num_rows - 1 if row == num_rows - 1 else 1
+                add(here, north, "North", "South", 2, span)
+                add(north, here, "South", "North", 2, span)
 
         network.int_links = int_links

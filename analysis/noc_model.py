@@ -9,6 +9,7 @@ gamma[link] is the expected flits/cycle on that directed link, and the ideal
 saturation throughput is min(1, 1 / max gamma).
 """
 
+import heapq
 from collections import defaultdict, deque
 
 PATTERNS = [
@@ -18,6 +19,12 @@ PATTERNS = [
 
 # Names match the --topology values used by scripts/sweep.py.
 TOPOLOGIES = ["Mesh_XY", "Torus", "Ring", "Tree"]
+# Same graph and routing as Torus, different wire lengths (topologies/*.py).
+WIRE_VARIANTS = {"TorusUnfolded": "Torus", "TorusFolded": "Torus"}
+
+
+def base_topology(topology):
+    return WIRE_VARIANTS.get(topology, topology)
 
 
 def coords(i, k):
@@ -109,6 +116,7 @@ def flattened_butterfly(k):
 def build(topology, k):
     """(adjacency, endpoints) for one of TOPOLOGIES with k * k cores."""
     n = k * k
+    topology = base_topology(topology)
     if topology == "Mesh_XY":
         return grid(k), list(range(n))
     if topology == "Torus":
@@ -248,6 +256,7 @@ def garnet_routing(topology, k):
     i.e. XY; torus ties go either way at random (split 50/50 here).
     Ring: shortest way around, ties random. Tree: the unique path.
     """
+    topology = base_topology(topology)
     if topology == "Mesh_XY":
         return dimension_order(k)
     if topology == "Torus":
@@ -305,6 +314,7 @@ def path_length_bound(topology, pattern, k):
 def bisection_cuts(topology, k):
     """Candidate bisections as (cores on one side, links per direction)."""
     n = k * k
+    topology = base_topology(topology)
     if topology in ("Mesh_XY", "Torus"):
         per = k * (2 if topology == "Torus" else 1)
         return [({i for i in range(n) if coords(i, k)[0] < k // 2}, per),
@@ -326,3 +336,86 @@ def bisection_bound(topology, pattern, k):
         if max(fwd, bwd) > 0:
             best = min(best, cap / max(fwd, bwd))
     return best
+
+
+# ------------------------------------------------- wires, credits, latency
+# One tile of wire = one link cycle. Must match int_latency() in topologies/.
+# At 16 cores only the torus variants have links longer than one tile: a ring
+# can be laid out as a loop through all tiles, and an H-tree over a 4 x 4 grid
+# needs at most one tile per link.
+
+def link_latency(topology, k, a, b):
+    """Cycles on the router-to-router link a -> b."""
+    if topology == "TorusFolded":
+        return 2
+    if topology == "TorusUnfolded":
+        (ax, ay), (bx, by) = coords(a, k), coords(b, k)
+        return k - 1 if max(abs(ax - bx), abs(ay - by)) == k - 1 else 1
+    return 1
+
+
+def link_capacity(latency, vcs):
+    """Flits/cycle a link sustains with 1-flit packets.
+
+    A VC is held until its credit returns, a round trip of 2 * latency + 2
+    cycles (measured, Milestone_2.md Phase 1 note 7).
+    """
+    return min(1.0, vcs / (2 * latency + 2))
+
+
+def injection_ceiling(vcs, ext_latency=1):
+    """Theta_NI: the NI's VC round trip is one cycle longer, 2 * latency + 3."""
+    return min(1.0, vcs / (2 * ext_latency + 3))
+
+
+def capacity_saturation(topology, pattern, k, vcs=4):
+    """Ours with per-link capacity and the NI ceiling.
+
+    min(Theta_NI, min over links of capacity / load). With 1-cycle links and
+    4 VCs this equals min(routed_saturation, 0.8).
+    """
+    load = link_loads(traffic(pattern, k), garnet_routing(topology, k))
+    links = min((link_capacity(link_latency(topology, k, *l), vcs) / g
+                 for l, g in load.items() if g > 0), default=1.0)
+    return min(injection_ceiling(vcs), links)
+
+
+def routed_latency(topology, pattern, k, overhead, router_latency=1):
+    """Ours: zero-load latency along the routed paths, with wire lengths.
+
+    overhead + average over packets of sum(router + link cycles) on the path.
+    Self-addressed packets count with 0 hops, as in Garnet.
+    """
+    T = traffic(pattern, k)
+    load = link_loads(T, garnet_routing(topology, k))
+    cycles = sum(g * (router_latency + link_latency(topology, k, *l)) for l, g in load.items())
+    return overhead + cycles / sum(T.values())
+
+
+def shortest_latency(topology, pattern, k, overhead, router_latency=1):
+    """Routing-agnostic: every packet takes its lowest-latency path (Dijkstra)."""
+    adj, endpoints = build(topology, k)
+    T = traffic(pattern, k)
+    total, dist_cache = 0.0, {}
+    for (s, d), w in T.items():
+        a = endpoints[s]
+        if a not in dist_cache:
+            dist, heap = {a: 0}, [(0, a)]
+            while heap:
+                du, u = heapq.heappop(heap)
+                if du > dist[u]:
+                    continue
+                for v in adj[u]:
+                    dv = du + router_latency + link_latency(topology, k, u, v)
+                    if dv < dist.get(v, float("inf")):
+                        dist[v] = dv
+                        heapq.heappush(heap, (dv, v))
+            dist_cache[a] = dist
+        total += w * dist_cache[a][endpoints[d]]
+    return overhead + total / sum(T.values())
+
+
+def hop_latency(topology, pattern, k, overhead, router_latency=1):
+    """Hop count only: every hop costs a router plus a 1-cycle link."""
+    adj, endpoints = build(topology, k)
+    return overhead + (router_latency + 1) * avg_hops(traffic(pattern, k), adj, endpoints)

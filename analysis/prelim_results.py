@@ -35,7 +35,9 @@ def summarize(df):
         g = g.sort_values("rate")
         t0 = g["avg_latency"].iloc[0]
         unstable = g[(g["avg_latency"] > 3 * t0) | (g["throughput"] < 0.95 * g["rate"])]
-        deadlock = g[g["throughput"] < 0.1 * g["rate"]]
+        # Collapse relative to the best throughput already reached, not to the
+        # offered rate: a network that saturates below 0.1 is slow, not deadlocked.
+        deadlock = g[g["throughput"] < 0.1 * g["throughput"].cummax()]
         rows.append({
             "topology": topo,
             "pattern": pat,

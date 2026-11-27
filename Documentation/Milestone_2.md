@@ -580,7 +580,9 @@ Two quick follow-up checks were run for this list (scratch outputs in
   ties randomly.
 - **Link-latency test**: Mesh, 4 VCs, seed 1, 5k warm-up, `--link-latency` 1 / 2 / 3.
 
-1. **Choose one dataset of record and regenerate everything from it.** `[ ]`
+1. **Choose one dataset of record and regenerate everything from it.** `[~]` Phase 2
+   uses the Phase 1 data. Sections 1 and 3 of this file and `prelim_results.png`
+   still show Milestone 1 numbers.
    - The TL;DR, Section 3 tables, `figures/prelim_results.png`, and the default input
      of `baseline_comparison.py` all still use the Milestone 1 sweep (no warm-up, one
      seed, rates to 0.8).
@@ -592,7 +594,8 @@ Two quick follow-up checks were run for this list (scratch outputs in
      (Section 12).
    - `prelim_results.py` hard-codes `MAX_RATE = 0.8` and a "32 injection rates" title.
      Task 2.1 should read the Phase 1 summary and plot to 1.0.
-2. **Two cells in the 27-cell evaluation set deadlock in long runs.** `[ ]`
+2. **Two cells in the 27-cell evaluation set deadlock in long runs.** `[~]` Phase 2
+   reports both sets (27 and 25); the choice for the report is still open.
    - Ring transpose and Ring bit-reverse deadlock at 0.30 in 100k-cycle runs. That is
      their measured saturation and below the predicted 0.333.
    - So part of their 0.033 error may be deadlock onset rather than bandwidth, the same
@@ -713,7 +716,7 @@ Two quick follow-up checks were run for this list (scratch outputs in
     - Saturation is resolved to one rate step (0.025). The 100k-cycle runs move one
       cell by one step (Torus uniform 0.750 → 0.725).
 
-### Phase 2: Core contribution, answering the TA (about 2 days)
+### Phase 2: Core contribution, answering the TA (about 2 days) — `[x]` 2.1 to 2.5 done Nov 27
 
 | # | Task | Priority | Details |
 |---|---|---|---|
@@ -723,20 +726,340 @@ Two quick follow-up checks were run for this list (scratch outputs in
 | 2.4 | **Explain the contention gap** | SHOULD | Mesh and Torus uniform at `--vcs 2, 4, 8` (and maybe `--router-latency 2`). Plot sim / Θ* ratio vs. VCs. Cite Towles & Dally's 60-75%. **Phase 1 note 8:** compare against min(Θ*, VCs / 5); run all 32 cells at 8 and 16 VCs. |
 | 2.5 | **Latency-vs-load prediction** | NICE | Per-link queue model: each link with utilization ρ = γ λ adds a waiting time (M/D/1: ρ / (2(1-ρ))). Sum along the routed path, add T0. Compare curves with gem5 below saturation. Cite Ogras 2010 and Kiasari 2013 as the full versions of this idea. |
 
+#### Phase 2 tooling (what changed and how it was checked)
+
+- `topologies/Torus.py`: link latency now comes from an `int_latency(options, span)`
+  hook, where `span` is the tiles a link covers when the torus is drawn flat (1, or
+  k - 1 for wraparound). The base class returns `--link-latency` for every link, as
+  before.
+  - Verified: 24 Milestone 1 Torus rows and 16 Phase 1 Torus rows (seed 2, warm-up)
+    reproduce exactly, every column.
+- New wire-length layouts, both subclasses of `Torus`, with routing and weights
+  unchanged and NI links kept at 1 cycle:
+  - `topologies/TorusUnfolded.py`: wraparound links take 3 cycles.
+  - `topologies/TorusFolded.py`: every router-to-router link takes 2 cycles.
+  - Verified in gem5's config.ini: 48 links at 1 cycle and 16 at 3 (unfolded); 64 at
+    2 (folded); all 32 NI links at 1.
+- `scripts/sweep.py`: the two layouts get `--mesh-rows` like Mesh and Torus.
+- `analysis/noc_model.py`: new functions, all with existing outputs unchanged
+  (`baseline_comparison.py` output identical):
+  - `link_latency`: per-link wire cycles for each layout.
+  - `link_capacity` = min(1, VCs / (2L + 2)).
+  - `injection_ceiling` = min(1, VCs / (2L_ext + 3)).
+  - `capacity_saturation` = min(Θ_NI, min over links of capacity / load). With
+    1-cycle links and 4 VCs it equals min(routed, 0.8) on all 32 cells, checked.
+  - Zero-load latency predictors: `routed_latency` (ours: routed paths + wire
+    cycles), `shortest_latency` (lowest-latency paths, routing-agnostic), and
+    `hop_latency` (hop count only).
+- `analysis/prelim_results.py` `summarize()`: the deadlock rule is now "throughput
+  below 10% of the best throughput already reached", instead of "below 10% of the
+  offered rate".
+  - The old rule flagged Tree at 1 to 2 VCs as deadlocked: it saturates near 0.05,
+    which is under 10% of any offered rate above 0.5, but a tree cannot deadlock.
+  - Verified: `saturation_summary.csv` and `phase1_saturation_summary.csv` are
+    unchanged.
+- `scripts/phase2_sweeps.sh`: 6,400 runs, about 35 minutes, all at 5k warm-up and
+  20k measured cycles, rates 0.025 to 1.0:
+  - wire layouts: 3 seeds (`phase2_wire.csv`), plus 16 VCs with seed 1
+    (`phase2_wire_vc16.csv`);
+  - all 32 cells at 8 and 16 VCs (`phase2_vc8.csv`, `phase2_vc16.csv`);
+  - Mesh and Tree at 1 and 2 VCs (`phase2_vc1.csv`, `phase2_vc2.csv`).
+  - All runs succeeded.
+- `analysis/phase2_analysis.py` prints every table below and writes the figures and
+  `results/phase2_{baselines,wire_summary,vc_summary}.csv`.
+
+#### Phase 2 results
+
+Decisions applied (Section 12, recommended options):
+
+- Phase 1 data is the dataset of record.
+- Both evaluation sets are reported: 27 cells, and 25 without Ring transpose and
+  bit-reverse.
+- Both torus layouts are simulated.
+- Per-link capacity is modeled, with a 16-VC check.
+
+**2.1 Headline: graph-only baselines vs. ours** (`figures/baseline_comparison.png`).
+
+| Predictor | MAE, 27 cells (rel. err.) | MAE, 25 cells (rel. err.) |
+|---|---|---|
+| Path-length bound | 0.356 (104.9%) | 0.364 (106.5%) |
+| Bisection bound | 0.243 (53.6%) | 0.246 (52.5%) |
+| Betweenness (all shortest paths) | 0.174 (33.9%) | 0.185 (35.7%) |
+| Ours: routed busiest link | 0.078 (12.9%) | 0.082 (13.1%) |
+| Ours + injection ceiling | 0.027 (6.1%) | 0.026 (5.7%) |
+
+![Baseline comparison](../figures/baseline_comparison.png)
+
+**2.2 Which structural properties matter.** Spearman correlation is computed over the
+27 cells. "Pairs" counts topology pairs within a pattern (neighbor and tornado
+excluded) that gem5 separates by more than half a rate step: 35 pairs.
+
+| Metric | Input | Spearman | Pairs right / tied / inverted |
+|---|---|---|---|
+| Average hops | topology + pattern | 0.88 | 32 / 3 / 0 |
+| Diameter | topology | 0.67 | 30 / 5 / 0 |
+| Bisection width | topology | 0.70 | 35 / 0 / 0 |
+| Algebraic connectivity λ2 | topology | 0.70 | 35 / 0 / 0 |
+| Max edge betweenness (topology only) | topology | 0.70 | 35 / 0 / 0 |
+| Path-length bound | topology + pattern | 0.81 | 26 / 5 / 4 |
+| Bisection bound | topology + pattern | 0.88 | 30 / 5 / 0 |
+| Betweenness saturation | topology + pattern | 0.94 | 34 / 1 / 0 |
+| **Ours (routed, ± ceiling)** | topology + routing + pattern | **0.98** | 31 / 4 / 0 |
+
+How to read it honestly:
+
+- **Values.** Ours predicts saturation values best: highest Spearman and lowest MAE.
+- **Ranking at 16 cores is easy.** gem5 ranks Torus > Mesh > Ring > Tree on almost every
+  pattern, so any per-topology score with that order (bisection width, λ2) orders all
+  35 pairs correctly. It does so without knowing the pattern, and it cannot predict a
+  single saturation value.
+- **Our 4 misses are predicted ties, never inversions:**
+  - Mesh vs. Torus, uniform: both bandwidth-sufficient; gem5 separates them by
+    contention.
+  - Mesh vs. Ring, transpose and bit-reverse: both predicted 0.333; Ring's 0.30 comes
+    from its late deadlock (Phase 1 note 2).
+  - Ring vs. Tree, bit-rotation: Tree's usual one-step offset.
+- The best-topology test (does the metric's top pick match gem5's) cannot separate the
+  metrics here (Torus wins nearly everything), so it is reported only in the script
+  output.
+- Suggested report wording: "topology-level metrics rank these four topologies
+  correctly but cannot predict how much load a given workload sustains; routing-aware
+  load predicts the value."
+- The 64-core runs (4.1) are where rankings can change (e.g. 8x8 Mesh transpose vs.
+  Ring).
+
+**2.3 Wire-length experiment** (`figures/wire_latency.png`). One tile of wire = one
+link cycle. At 16 cores only the torus has long wires: a ring can be laid out as a
+loop through all tiles, and an H-tree over 4x4 needs at most one tile per link.
+
+- **Zero-load latency on the 16 wire-variant cells.** The overhead (5.03 cycles: NI
+  plus NI links) is calibrated on the 32 one-cycle cells and not refit.
+  - Hop count only: MAE 1.29 cycles (max 2.0).
+  - Lowest-latency paths: MAE 0.17 (max 0.50). It assumes packets avoid the slow
+    wraparound links; Garnet routes by hops and does not.
+  - **Ours, routed paths + wire cycles: MAE 0.019 (max 0.037).** This is the
+    non-trivial RQ1 result the TA asked for.
+- **The torus hop advantage does not survive wires.** Uniform zero-load latency:
+
+  | Topology | Cycles |
+  |---|---|
+  | Torus | 9.02 |
+  | Mesh | 10.03 |
+  | Torus, unfolded | 10.03 (ties Mesh) |
+  | Torus, folded | 11.02 (worse than Mesh) |
+  | Ring | 13.09 |
+  | Tree | 17.33 |
+
+- **Long links also cut bandwidth** (Phase 1 note 7). On the 16 wire-variant cells:
+  - Wire-unaware model (Torus predictions): MAE 0.204.
+  - **Per-link capacity model: MAE 0.030.** Examples: unfolded Torus transpose sim
+    0.317 vs. 0.333 predicted (0.667 without wires); folded Torus shuffle 0.450 vs.
+    0.444.
+  - 16-VC check, where the credit round trip no longer limits any link: MAE 0.045.
+    The remaining error is the usual contention, e.g. Torus bit-reverse 0.525 vs.
+    0.667.
+- Takeaway for the report: wire length changes both latency and throughput. A graph
+  with edge latencies and edge capacities, combined with the actual routing,
+  predicts both.
+
+**2.4 VC sweep and the contention gap** (`figures/vc_sweep.png`).
+
+| VCs | Cells evaluated | MAE, ours(VCs) | MAE, fixed min(Θ*, 0.8) |
+|---|---|---|---|
+| 1 | 14 (Mesh, Tree) | 0.014 | 0.321 |
+| 2 | 14 (Mesh, Tree) | 0.011 | 0.219 |
+| 4 | 27 | 0.026 | 0.026 |
+| 8 | 27 | 0.030 | 0.058 |
+| 16 | 27 | 0.029 | 0.056 |
+
+- Ours(VCs) is min(VCs/5, min over links of min(1, VCs/4) / load). It holds from 1 to
+  16 VCs, which confirms link capacity = VCs / (2L + 2) at L = 1: 0.25 and 0.5 at 1
+  and 2 VCs.
+- From 8 VCs the ceiling disappears and the 11 cells predicted at 1.0 (neighbor,
+  tornado, Torus bit-complement) reach 1.0.
+- **Contention gap (simulated / Θ*), uniform random:**
+
+  | Topology | 4 VCs | 8 VCs | 16 VCs |
+  |---|---|---|---|
+  | Mesh | 0.625 | 0.70 | 0.75 |
+  | Torus | 0.75 | 0.875 | 0.875 |
+  | Tree | 0.90 | 0.90 | 0.90 |
+
+  - More buffering narrows the gap but does not close it, consistent with Towles &
+    Dally's "60-75% of the bound" for Mesh. Mesh and Torus uniform are the largest
+    remaining errors.
+  - Tree stays one step below 0.25 at every VC count, so that offset is not buffering.
+- **Ring uniform still deadlocks with more VCs.** The onset moves from 0.25 (4 VCs) to
+  0.35 (8) and 0.375 (16), in 20k-cycle runs. More VCs delay deadlock; only breaking
+  the cycle (dateline, 3.3) removes it.
+
+**2.5 Latency vs. load** (NICE; `figures/latency_vs_load.png`). The model is T0 plus
+M/D/1 waiting at each routed link (service time 1 / capacity) and at the NI.
+
+| Cell | Mean / max error, rates up to 0.9 × saturation |
+|---|---|
+| Tree uniform | 2.2% / 3.9% |
+| Mesh uniform | 3.0% / 5.1% |
+| Torus uniform | 3.7% / 7.4% |
+| Ring bit-complement | 8.1% / 20.6% |
+| Mesh transpose | 9.4% / 28.9% |
+| Torus shuffle | 9.9% / 27.9% |
+
+- It overestimates on permutation patterns: each source sends to a single destination,
+  which is smoother than the Poisson arrivals M/D/1 assumes.
+- It underestimates the final rise just before saturation (head-of-line blocking).
+- Present it as a first-order curve, with Ogras 2010 / Kiasari 2013 as the full
+  models.
+
+**Report figures produced:** `baseline_comparison.png` (RQ2 headline),
+`wire_latency.png` (RQ1), `vc_sweep.png` (RQ3: ceiling and contention),
+`latency_vs_load.png` (optional).
+
+#### What Phase 2 changes for Phases 3 to 5 (read before starting them)
+
+Two quick checks were run for this list (scratch outputs in `results/runs/_checks/`, not
+in tracked CSVs; rerun properly before quoting in the report):
+
+- **Router-latency test**: Mesh, 4 VCs, seed 1, `--router-latency` 1 / 2 / 3.
+- **Rate-grid check** on `results/phase2_baselines.csv`.
+
+1. **The capacity formulas depend on router latency too. Generalize them before
+   using any non-default router.**
+
+   | Router latency R | Neighbor peak (NI-limited) | Bit-complement peak (link-limited, load 2) | Bit-complement zero-load latency |
+   |---|---|---|---|
+   | 1 | 0.800 = 4/5 | 0.500 (link capacity 1) | 13.1 |
+   | 2 | 0.667 = 4/6 | 0.400 (link capacity 0.8 = 4/5) | 18.2 |
+   | 3 | 0.571 = 4/7 | 0.333 (link capacity 0.667 = 4/6) | 23.2 |
+
+   - Together with the link-latency test (Phase 1 note 7):
+     - Link capacity = min(1, VCs / (2L + R + 1)).
+     - Θ_NI = min(1, VCs / (2L_ext + R + 2)).
+     - Both reduce to the formulas in `noc_model.py` (2L + 2 and 2L + 3) at R = 1.
+   - Zero-load latency: each extra router cycle added 5 cycles for 4 hops, so the
+     source router counts too. With R ≠ 1, the overhead constant must become
+     (calibrated NI part) + R instead of a fixed 5.03.
+   - To do `[ ]`: add a `router_latency` argument (default 1, so outputs are unchanged)
+     to `link_capacity`, `injection_ceiling`, `capacity_saturation`, and the latency
+     predictors. Rerun the two Phase 1/2 checks properly if the report states the
+     general formula.
+   - Report wording: the round trip is flit link + router + credit link + about one
+     cycle of buffer turnaround. Present it as measured in Garnet, not derived from
+     the source.
+2. **Task 3.3 (dateline): the class split also halves internal link capacity, not just
+   the NI ceiling** (extends Phase 1 note 6).
+   - A packet can only use its own class's VCs, so at 4 VCs (2 per class) each class
+     gets at most 2 / (2L + R + 1) = 0.5 flits/cycle per link at L = R = 1.
+   - Before the dateline almost all packets are in class 0, so those links are
+     effectively capped at 0.5.
+   - Model prediction for a 4-VC dateline Ring: uniform ≤ min(Θ_NI = 0.4, 0.5 / 2)
+     = 0.25 (Ring uniform load is 2 on the busiest link). That is no better than the
+     current deadlock point, so a 4-VC dateline run would look like a failure even
+     though it removes the deadlock.
+   - **Run the dateline at 8 VCs** (4 per class: link capacity 1, Θ_NI 0.8). Compare it
+     with the no-dateline 8-VC baseline from Phase 2, where Ring uniform deadlocks at
+     0.35, predicted Θ = 0.5.
+   - Model it with per-class capacity, so `capacity_saturation` needs a class-aware
+     variant: links before the dateline at VCs/2.
+3. **Task 3.1/3.2: deadlock checks of low-capacity networks need the new collapse rule.**
+   - `phase1_analysis.deadlock_stress()` still marks a run "collapsed" when a window's
+     throughput falls below 10% of the offered rate. That is the same flaw fixed in
+     `summarize()` in Phase 2.
+   - A dateline test at 2 VCs (Θ_NI 0.2, link capacity 0.25 per class) offered 0.7 to
+     1.0 sits close to that line.
+   - To do `[ ]`: change it to "a window below 10% of the run's best window, or a
+     deadlock panic" before running Phase 3 stress tests. This doesn't affect the
+     Phase 1 conclusions: every flagged run also panicked or went to exactly zero.
+4. **Task 4.1 (64 cores): code assumes 16 cores in places.**
+   - `prelim_results.summarize()` computes `predicted_saturation` with the
+     module-level `K = 4`, and `phase1_analysis.py` / `phase2_analysis.py` also fix
+     `K = 4`. On 64-core data they would silently compare against 16-core
+     predictions.
+   - To do `[ ]`: pass `k` explicitly, e.g. `summarize(df, k)`, before analyzing
+     `--num-cpus 64` runs.
+   - `noc_model.py` is already parameterized by `k`. Run tags include `_n64`, so data
+     does not collide.
+   - `sweep.py` needs `--num-cpus 64 --mesh-rows 8`. Tree requires a power of two
+     (64 is fine).
+5. **Task 4.1 with wires: at 64 cores Tree also gets long links, and the unfolded
+   torus gets very long ones.**
+   - H-tree on 8x8: link lengths 0.5, 0.5, 1, 1, 2, 2 tiles going up, so the top two
+     levels are 2-cycle links.
+   - Unfolded 8x8 torus: wraparound links take 7 cycles, so link capacity at 4 VCs is
+     4 / 16 = 0.25.
+   - Ring can still be a 1-tile loop.
+   - To do if 4.1 includes wires `[ ]`:
+     - give `topologies/Tree.py` the same `int_latency` hook as `Torus.py`;
+     - add the H-tree lengths to `noc_model.link_latency`. The Tree layout must map
+       heap-order leaves to tiles; leaf i = core i at tile (i mod k, i div k);
+     - verify the latencies in config.ini as done for the torus variants.
+   - The 16-core overhead (5.03 cycles) should carry over (same NI), but check it on
+     one 64-core point.
+6. **Report claims need updating (5.1, 5.2).**
+   - **"Parameter-free" is no longer exactly true.** Sections 8.1 and 8.3 call our
+     model parameter-free. The capacity-aware version uses three known design
+     parameters: VCs per vnet, link latencies, router latency. The latency predictor
+     uses one constant calibrated on the 1-cycle cells (5.03 cycles of NI overhead).
+     Suggested wording: "no fitted parameters for saturation; only design parameters
+     the architect already knows (VC count, link and router latency)".
+     - Keep the contrast with Ogras 2010 / Kiasari 2013 honest: they model buffers and
+       arbitration in detail; we model only the credit round trip.
+   - **RQ3 framing (Section 9).** It lists "endpoint injection" as a limit invisible to
+     the graph. After Phases 1 and 2, the injection ceiling and the long-link bandwidth
+     loss are both predicted by graph + design parameters. What remains invisible is
+     router contention (the Mesh/Torus uniform gap) and deadlock, which needs the CDG.
+   - **The torus wire result has two parts with different strength.**
+     - Latency: the hop advantage is gone at any VC count.
+     - Throughput: the folded torus loses a third of its bandwidth only at 4 VCs. At
+       16 VCs, folded Torus uniform reaches 0.875, the same as plain Torus.
+     - So say "with 4 VCs, long links also cost bandwidth; enough buffering (≥ 2L + R + 1
+       VCs) recovers it", and connect this to real chips (4.2): long-wire tori
+       (TPU v4) use deep buffers.
+   - **Ranking vs. value (2.2).** Use the wording from the Phase 2 results so we don't
+     claim that topology-only metrics rank badly at 16 cores; they don't.
+7. **Remaining unexplained gaps to list as limitations (5.4).**
+   - Mesh and Torus uniform: router contention. At 16 VCs they reach 0.75 and 0.875
+     of the bound.
+   - Torus bit-reverse and transpose: 0.525 to 0.6 vs. 0.667 at every VC count, so not
+     buffering. Likely the random per-packet tie split. Per-link counters (1.5) would
+     confirm.
+   - Tree: one rate step below the bound (0.225 vs. 0.25) at every VC count. Latency
+     rises faster than M/D/1 near the root link, so it is a real near-capacity effect,
+     not a rule artifact.
+   - The latency-vs-load model overestimates on permutation traffic, by up to 29%.
+   - Rate resolution: checked and not a problem. Rounding each prediction up to the
+     first grid rate (0.025 steps) changes the ours + Θ_NI MAE only from 0.027 to
+     0.028, and 15 of 27 cells then match exactly. The remaining errors are real
+     effects, not grid quantization.
+8. **Figure budget (5.3, 10-page limit).** There are now at least 7 candidate figures:
+   networks, prelim_results, baseline_comparison, wire_latency, vc_sweep,
+   latency_vs_load, CDG, plus dateline and 64-core if done.
+   - Plan for about 5 in the paper: networks + CDG combined, baseline comparison,
+     wire latency (panels A and C), VC sweep (panel A), and one deadlock figure.
+   - Move the rest to slides or backup.
+   - `prelim_results.png` is still Milestone 1 data (Phase 1 note 1). Either
+     regenerate it from Phase 1 data or drop it in favor of the Phase 2 figures.
+9. **Seeds and run counts to state in the method (5.2).**
+   - `phase1_main` and `phase2_wire`: 3 seeds.
+   - VC sweeps (`phase2_vc*.csv`): 1 seed. Phase 1 showed seed spread is at most one
+     rate step.
+   - All runs: 5k-cycle warm-up and 20k measured cycles. Long-run and deadlock checks
+     ran 100k or 200k cycles.
+
 ### Phase 3: Deadlock (about 2 days, highest engineering risk)
 
 | # | Task | Priority | Details |
 |---|---|---|---|
 | 3.1 | **Channel dependency graph (CDG) analysis** | MUST (cheap) | Nodes = directed links. Edge from link a to link b if some routed path uses a and then b. Build it with NetworkX for each topology + routing function, run `nx.find_cycle` / `nx.simple_cycles`. Expected: Mesh XY acyclic, Tree acyclic, Ring cyclic (both directions), Torus cyclic (within each ring dimension). Dally & Seitz (already cited as `b6`): acyclic CDG ⇒ deadlock-free. Present as "the topology graph cannot see deadlock; the channel dependency graph, derived from topology + routing, can". Figure: CDG of the 16-node ring with the cycle highlighted. **Phase 1 note 4:** also build the CDG per traffic pattern; it predicts exactly which Ring patterns deadlocked. |
 | 3.2 | **Report the Torus result honestly** | MUST | From task 1.4: a cyclic CDG means deadlock is *possible*, not that it *happens* at a given load and VC count. If it never collapses, say so; if it does at 1 to 2 VCs, show it. **Answered in Phase 1 (note 5):** deadlocks in 35 of 35 runs at 1 or 2 VCs and 1 of 35 at 4 VCs. Remaining: the stress test of Torus patterns whose CDG is acyclic (note 4). |
-| 3.3 | **Dateline VCs in Garnet** | SHOULD | See Section 13 for the code path. Sketch: split each vnet's VCs into two classes. Packets start in class 0 (restrict `NetworkInterface::calculateVC`), and move to class 1 after crossing the dateline link of the current dimension (Ring: link between routers 15 and 0; Torus: each row's and column's wrap link, reset to class 0 when turning from X to Y). Restrict `OutputUnit::has_free_vc` and `OutputUnit::select_free_vc` to the packet's class. Store the class bit in `RouteInfo`/`flit`. Rebuild, rerun Ring and Torus sweeps. Expected: Ring uniform no longer collapses and saturates near 0.5 (or below, from halved VCs per class). **Phase 1 note 6:** injecting only into class 0 halves Θ_NI (0.4 at 4 VCs); compare at equal VCs per class, and test deadlock where the baseline always deadlocks. |
+| 3.3 | **Dateline VCs in Garnet** | SHOULD | See Section 13 for the code path. Sketch: split each vnet's VCs into two classes. Packets start in class 0 (restrict `NetworkInterface::calculateVC`), and move to class 1 after crossing the dateline link of the current dimension (Ring: link between routers 15 and 0; Torus: each row's and column's wrap link, reset to class 0 when turning from X to Y). Restrict `OutputUnit::has_free_vc` and `OutputUnit::select_free_vc` to the packet's class. Store the class bit in `RouteInfo`/`flit`. Rebuild, rerun Ring and Torus sweeps. Expected: Ring uniform no longer collapses and saturates near 0.5 (or below, from halved VCs per class). **Phase 1 note 6:** injecting only into class 0 halves Θ_NI (0.4 at 4 VCs); compare at equal VCs per class, and test deadlock where the baseline always deadlocks. **Phase 2 notes 2 to 3:** the class split also halves internal link capacity (a 4-VC dateline Ring is predicted ≤ 0.25 on uniform); run at 8 VCs, and fix the collapse rule first. |
 | 3.4 | **Fallback if 3.3 runs long** | MUST (decision by ~Dec 1) | Ship 3.1 + 3.2 and list 3.3 as future work. The CDG analysis already gives a graph-based answer to the deadlock question. |
 
 ### Phase 4: Scale and real chips (1 to 2 days)
 
 | # | Task | Priority | Details |
 |---|---|---|---|
-| 4.1 | **64-core subset** | SHOULD | 8x8 Mesh and Torus, 64-node Ring, 64-leaf Tree (127 routers). Patterns: uniform, transpose, bit-complement, tornado, neighbor (tornado ≠ neighbor at 8x8). Re-run the baseline comparison (2.1) at 64 cores. Analytical preview below the table. **Phase 1 note 10:** use windows and panic handling for Ring and Torus; recompute the pattern CDGs at 8x8. |
+| 4.1 | **64-core subset** | SHOULD | 8x8 Mesh and Torus, 64-node Ring, 64-leaf Tree (127 routers). Patterns: uniform, transpose, bit-complement, tornado, neighbor (tornado ≠ neighbor at 8x8). Re-run the baseline comparison (2.1) at 64 cores. Analytical preview below the table. **Phase 1 note 10:** use windows and panic handling for Ring and Torus; recompute the pattern CDGs at 8x8. **Phase 2 notes 4 to 5:** `K = 4` is hard-coded in the analysis scripts; Tree needs a latency hook if wires are included. |
 | 4.2 | **Real-chip case study** | SHOULD | Intel Xeon ring → mesh (Skylake-SP, 2017); Google TPU v4 3D torus with optical reconfiguration (Jouppi et al., ISCA 2023); GPU many-to-few-to-many traffic (Bakhoda et al., MICRO 2010, already cited). Tie each to a result: ring bisection limit, torus wrap links + deadlock avoidance, hotspot traffic and the endpoint limit. |
 | 4.3 | **Many-to-few traffic** | NICE | Garnet's `--single-dest-id` only makes everyone send to one node (trivial 1/N limit). A real many-to-few pattern (k memory-controller nodes) needs a new case in `GarnetSyntheticTraffic.cc`. Same rebuild as 1.5 / 3.3. |
 | 4.4 | **Cost-normalized comparison** | NICE | Saturation per link, per router port, or per unit of wire length (from 2.3). |
@@ -763,9 +1086,9 @@ more patterns.
 | # | Task | Priority |
 |---|---|---|
 | 5.1 | New Related Work section (Section 8 citations + positioning paragraph) | MUST |
-| 5.2 | Rewrite abstract, RQs (Section 9), method (warm-up, seeds, routing via link weights), results | MUST |
-| 5.3 | Figures: baseline comparison; predicted vs. simulated with endpoint cap; CDG; wire-latency T0; Ring before/after dateline (if 3.3 done); 64-core table | MUST |
-| 5.4 | Limitations: synthetic stationary traffic (Bogdan & Marculescu), 1-flit packets, 16 cores, single router microarchitecture | MUST |
+| 5.2 | Rewrite abstract, RQs (Section 9), method (warm-up, seeds, routing via link weights), results. See Phase 2 notes 6 and 9 ("parameter-free" wording, RQ3 framing, seeds per dataset) | MUST |
+| 5.3 | Figures: baseline comparison; predicted vs. simulated with endpoint cap; CDG; wire-latency T0; Ring before/after dateline (if 3.3 done); 64-core table. Phase 2 note 8: about 5 figures fit in 10 pages | MUST |
+| 5.4 | Limitations: synthetic stationary traffic (Bogdan & Marculescu), 1-flit packets, 16 cores, single router microarchitecture. Add the unexplained gaps in Phase 2 note 7 | MUST |
 | 5.5 | Slides (reuse the Milestone 1 figure style); dry run | MUST |
 | 5.6 | Update `README.md` and `Project_Documentation.md` with final numbers | SHOULD |
 
@@ -782,6 +1105,10 @@ detailed queueing models that need router and buffer parameters. We sit between 
 a parameter-free, routing-aware graph metric, compared head-to-head against the
 standard graph metrics on cycle-accurate simulation, with a map of where any
 graph-only model fails.
+
+**Update after Phase 2 (note 6):** "parameter-free" holds for the basic routed model.
+The capacity-aware version also uses known design parameters: VC count, link latency,
+router latency. Reword accordingly, here and in the 8.3 paragraph.
 
 Important honesty point: Kiasari et al. (TVLSI 2013) and Ogras et al. (TCAD 2010)
 already model deterministic routing analytically. We should **not** claim to be the
@@ -951,6 +1278,17 @@ These keep our Milestone 1 structure but answer the TA's points.
   (tasks 1.1, 2.4), CDG cycle detection (3.1), deadlock stress tests (1.4, 3.3), case
   study (4.2).
 
+**Updates after Phase 2:**
+
+- RQ1's method is the routed-path latency with wire cycles, not weighted shortest
+  paths. The lowest-latency-path version was the weaker baseline (MAE 0.17 vs. 0.019
+  cycles).
+- RQ2's best-topology test is uninformative at 16 cores. Lead with values (MAE,
+  Spearman) and pair ordering; see the Phase 2 results.
+- In RQ3, the injection limit and the long-link bandwidth loss are now predicted
+  (VCs, link and router latency), so "invisible to the graph" leaves router contention
+  and deadlock (Phase 2 note 6).
+
 ---
 
 ## 10. Final report and slide outline
@@ -1008,6 +1346,8 @@ Final due date: **fill in** (first week of December). Suggested schedule from No
       folded is what real chips do. Could show both.
 - [ ] Do we keep tornado as a separate column at 64 cores (it differs from neighbor
       there)?
+- Phase 2 applied the recommended options for the next three decisions and shows
+  both alternatives where they differ. Confirm before writing the report.
 - [ ] Final numbers from the Phase 1 dataset (`results/phase1_saturation_summary.csv`)
       instead of the Milestone 1 sweep? Recommended: yes. Report the seed mean or the
       median? (Phase 1 note 1.)

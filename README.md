@@ -46,6 +46,11 @@ python analysis/prelim_results.py results/prelim_fine.csv
 # Phase 1: seeds, warm-up, rates to 1.0, VC sweep, deadlock stress, long runs (~45 min)
 bash scripts/phase1_sweeps.sh
 python analysis/phase1_analysis.py
+
+# Phase 2: wire-length torus layouts, VC sweep (~35 min), then baselines, rank
+# correlation, wire latency/bandwidth, VC model, latency vs. load
+bash scripts/phase2_sweeps.sh
+python analysis/phase2_analysis.py
 ```
 
 `scripts/sweep.py` symlinks `topologies/` into gem5 and sets clocks correctly. Useful flags: `--topologies`, `--patterns`, `--rates`, `--vcs`, `--seeds`, `--warmup-cycles`, `--window-cycles`, `--jobs`, `--timeout`. It refuses to overwrite an existing `--out` CSV unless you pass `--force`.
@@ -54,9 +59,9 @@ python analysis/phase1_analysis.py
 
 | Path | Contents |
 |---|---|
-| `topologies/` | Ring, Torus, Tree (Mesh is built into gem5) |
-| `scripts/` | `sweep.py`, `garnet_synth.py` (gem5's synthetic-traffic config + seed, warm-up, stats windows), `phase1_sweeps.sh` |
+| `topologies/` | Ring, Torus, Tree (Mesh is built into gem5); TorusUnfolded, TorusFolded (Torus with wire-length link latencies) |
+| `scripts/` | `sweep.py`, `garnet_synth.py` (gem5's synthetic-traffic config + seed, warm-up, stats windows), `phase1_sweeps.sh`, `phase2_sweeps.sh` |
 | `analysis/` | `noc_model.py` (shared traffic, topologies, routing, predictors) + analysis and plotting scripts |
 | `results/` | CSVs (+ `runs/`) |
-| `figures/` | `networks.png`, `prelim_results.png` |
+| `figures/` | `networks.png`, `prelim_results.png`; Phase 2: `baseline_comparison.png`, `wire_latency.png`, `vc_sweep.png`, `latency_vs_load.png` |
 | `Documentation/` | Project docs and milestones |
