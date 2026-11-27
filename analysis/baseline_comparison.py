@@ -10,8 +10,9 @@ Predictors (all give saturation throughput in flits/node/cycle, capped at 1):
     routed    Ours: load under the routing Garnet actually uses
               (XY on Mesh/Torus, shortest path on Ring/Tree),
               then 1 / max link load.
-    routed_cap  routed, capped at the 0.8 ceiling seen identically on
-              every topology (endpoint injection limit + sweep end).
+    routed_cap  routed, capped at the injection ceiling of the network
+              interface: VCs / 5 = 0.8 at 4 VCs, measured identically on
+              every topology with neighbor traffic (phase1_analysis.py).
 
 Standard library only, so it runs without the analysis venv.
 
@@ -34,7 +35,7 @@ MODELS = [
     ("bisection", "Bisection bound"),
     ("betweenness", "Betweenness / even split over all shortest paths"),
     ("routed", "Ours: routing-aware busiest link"),
-    ("routed_cap", "Ours + 0.8 endpoint/sweep ceiling"),
+    ("routed_cap", "Ours + 0.8 injection ceiling (4 VCs / 5)"),
 ]
 
 

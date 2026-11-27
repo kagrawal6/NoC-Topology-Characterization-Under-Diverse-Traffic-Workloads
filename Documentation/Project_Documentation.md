@@ -115,7 +115,7 @@ Related follow-ups: match predicted hotspot links to Garnet link utilization; pe
 | Diameter | 6 | 4 | 8 | 8 |
 | Avg hops | 2.67 | 2.13 | 4.27 | 6.53 |
 | Bisection | 4 | 8 | 2 | 1 |
-| Status | Built-in | Ours (no deadlock seen yet) | Ours (**needs dateline**) | Ours |
+| Status | Built-in | Ours (**can deadlock**: always at 1–2 VCs, rarely at 4) | Ours (**needs dateline**) | Ours |
 
 Industry flavor: Mesh ≈ many CPU meshes; Torus ≈ TPU-style pods; Ring ≈ older Intel rings; Tree ≈ simplified hierarchical / fat-tree idea.
 
@@ -237,7 +237,7 @@ Same order as bisection width (1, 2, 4, 8). Winner still depends on traffic: und
 1. Light traffic → hops decide.  
 2. Heavy traffic → busiest link / bisection decide; the pattern picks the winner.  
 3. The graph is strong but incomplete — see next section.  
-4. Next: fix Ring deadlock (Torus has not deadlocked in our runs), finish RQ3, map to real chips. Full plan: [Milestone_2.md](Milestone_2.md).
+4. Next: fix Ring deadlock (Phase 1 long runs show Torus can also deadlock: always with 1–2 VCs, 1 of 35 runs with 4 VCs), finish RQ3, map to real chips. Full plan: [Milestone_2.md](Milestone_2.md).
 
 ---
 

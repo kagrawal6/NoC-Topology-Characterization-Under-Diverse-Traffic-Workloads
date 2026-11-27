@@ -199,6 +199,10 @@ by the prediction instead; both are fine as long as we say which one we use.
 - **Caveat on the "ours + cap" row.** 0.8 is both the observed injection ceiling and
   the end of our sweep (Section 5.3). Until we extend the sweep to 1.0 and explain
   the ceiling (task 1.1), present the capped number as provisional.
+  **Update (Phase 1):** the ceiling is explained and no longer provisional. It is
+  VCs / 5 at the network interface (0.2, 0.4, 0.8 for 1, 2, 4 VCs; 1.0 from 8 VCs),
+  identical on all four topologies, and the sweep to 1.0 shows none of the 11 cells
+  predicted at 1.0 goes past 0.8. See the Phase 1 results in Section 7.
 
 ---
 
@@ -250,7 +254,11 @@ Items 6 to 9 `[ ]` apply to the final report (`Documentation/milestone 2/Milesto
 
 All numbers from `results/prelim_fine.csv`.
 
-### 5.1 Torus does not deadlock in our runs
+### 5.1 Torus does not deadlock in our 20k-cycle runs
+
+**Update (Phase 1, task 1.4):** in longer runs it does. Torus uniform deadlocks in
+every 200k-cycle run with 1 or 2 VCs, and in 1 of 35 runs with the default 4 VCs.
+See the Phase 1 results in Section 7. The 20k-cycle data below is still correct.
 
 | Rate | Throughput | Avg latency |
 |---|---|---|
@@ -303,6 +311,12 @@ should push the cap to 1.0 (or to the next limit). Either outcome is a clean res
 
 Also note: our sweep stops at 0.8, so cells with prediction 1.0 are **censored**. We
 do not know whether they would saturate at 0.8, 0.85, or 1.0.
+
+**Update (Phase 1, task 1.1): hypothesis confirmed.** Neighbor-traffic saturation is
+0.2 / 0.4 / 0.8 / 1.0 / 1.0 at 1 / 2 / 4 / 8 / 16 VCs, the same on all four topologies
+(Torus at 1 VC: 0.175), and peak accepted throughput is 0.2 / 0.4 / 0.8 / 0.999 / 0.999.
+So Θ_NI = VCs / 5, capped at 1 flit/cycle. With rates up to 1.0, all 11 censored
+cells still saturate at exactly 0.8: they are injection-limited, not network-limited.
 
 ### 5.4 Router contention gap (Mesh and Torus uniform)
 
@@ -433,15 +447,118 @@ What was done:
 | 0.6 | Create `analysis/noc_model.py` with one copy of: coordinates, traffic matrices (all 8 patterns), topology graphs, routing functions (XY, torus XY with ties, shortest path), link-load computation, all five predictors. Parameterize by K. Make `prelim_results.py`, `prelim_channel_load.py`, `baseline_comparison.py` import it | SHOULD | Scripts produce identical numbers to before |
 | 0.7 | Update `prelim_results.py` to print MAE and relative error the way the report states them | SHOULD | Script output matches the paper |
 
-### Phase 1: Harden the simulation method (1 to 2 days, mostly compute)
+### Phase 1: Harden the simulation method (1 to 2 days, mostly compute) — `[x]` 1.1 to 1.4 done Nov 26; 1.5 `[ ]`
 
 | # | Task | Priority | Details |
 |---|---|---|---|
 | 1.1 | **Extend sweep to 1.0 and measure the injection ceiling** | MUST | Rerun all 32 (topology, pattern) cells with `--rates $(seq 0.025 0.025 1.0)`. Separately, run neighbor traffic on Mesh at `--vcs 2`, `4`, `8` to test the VC-turnaround hypothesis (Section 5.3). Add `Θ_NI` (measured ceiling) to the model: prediction = min(Θ*, Θ_NI). Report how many cells were censored before. |
-| 1.2 | **Warm-up and seeds** | MUST | Copy `gem5/configs/example/garnet_synth_traffic.py` into `scripts/garnet_synth_warmup.py`. Before `m5.instantiate()`, call `m5.core.seedRandom(args.seed)` (bound in `gem5/src/python/pybind11/core.cc`, calls `Random::reseedAll`). The tester seeds per-CPU RNGs from `Random::globalSeed + id` in its constructor, so the seed must be set before instantiation. Then `m5.simulate(warmup_ticks)`, `m5.stats.reset()`, `m5.simulate(rest)`. Add `--seed` and `--warmup-cycles` to `sweep.py`. Run 3 to 5 seeds at rates within ±0.1 of each saturation point; report mean ± std of the saturation rate. |
+| 1.2 | **Warm-up and seeds** | MUST | Copy `gem5/configs/example/garnet_synth_traffic.py` into `scripts/garnet_synth.py`. Before `m5.instantiate()`, call `m5.core.seedRandom(args.seed)` (bound in `gem5/src/python/pybind11/core.cc`, calls `Random::reseedAll`). The tester seeds per-CPU RNGs from `Random::globalSeed + id` in its constructor, so the seed must be set before instantiation. Then `m5.simulate(warmup_ticks)`, `m5.stats.reset()`, `m5.simulate(rest)`. Add `--seed` and `--warmup-cycles` to `sweep.py`. Run 3 to 5 seeds at rates within ±0.1 of each saturation point; report mean ± std of the saturation rate. |
 | 1.3 | **Longer runs near saturation** | SHOULD | 100,000 cycles for rates around each saturation point to confirm the 20k-cycle saturation calls. Cost: ~5x per run, still minutes in parallel. |
 | 1.4 | **Torus deadlock stress test** (feeds Phase 3) | MUST | Torus uniform, rates 0.7 to 1.0, 200,000 cycles, `--vcs 4`, `2`, `1`. Record throughput over time if possible (or compare 50k vs. 200k runs). Outcome: either "no deadlock observed in N runs" or a reproducible collapse. |
 | 1.5 | **Per-link flit counters** | NICE | In `GarnetNetwork::collateStats()` (`gem5/src/mem/ruby/network/garnet/GarnetNetwork.cc`), each link's `getLinkUtilization()` is summed into totals. Add a `statistics::Vector` indexed by link (or print `name()` + count with `inform()` as a quick hack). Map link ids to router pairs via `config.ini` (`int_links*.src_node` / `dst_node`). Lets us show the predicted bottleneck link is the measured busiest one. Needs a gem5 rebuild. |
+
+#### Phase 1 tooling (what changed and how it was checked)
+
+- `scripts/garnet_synth.py`: copy of gem5's `configs/example/garnet_synth_traffic.py`
+  (BSD header kept) with three new options:
+  - `--seed N` calls `seedRandom(N)` before `m5.instantiate()` (tester RNGs are seeded
+    in their constructors) and `srand(N)` after it. Garnet's routing tie-breaks in
+    `RoutingUnit::lookupRoutingTable` use libc `rand()`, which gem5 never seeds, so
+    without `srand` the Torus runs would not change with the seed.
+  - `--warmup-ticks T` simulates T ticks, then `m5.stats.reset()`.
+  - `--window-ticks W` dumps and resets stats every W ticks (throughput over time).
+- `scripts/sweep.py`:
+  - Uses the wrapper.
+  - New options: `--seeds`, `--warmup-cycles` (total simulated = warm-up + `--sim-cycles`),
+    `--window-cycles`, `--force`, `--dump-config`.
+  - Refuses to overwrite an existing `--out` CSV unless `--force` is given.
+  - Run directories get suffixes for every non-default setting (`_vc2`, `_c200000`,
+    `_w5000`, `_win20000`, `_s3`), so Milestone 1 runs are never overwritten. Runs at
+    Milestone 1 settings keep their old names.
+  - gem5's config.ini/config.json (2.2 MB per run) are skipped unless `--dump-config`
+    is given.
+  - New CSV columns come after the old ones: `vcs`, `sim_cycles`, `warmup_cycles`,
+    `seed`, `injection_accepted` (packets injected / core / cycle), `deadlock_panic`,
+    `windows`, `min_window_throughput`, `last_window_throughput`.
+  - gem5 omits a zero packet count from stats.txt, so a missing count reads as 0.
+- Checks done:
+  - With no new options, the wrapper output is identical to the original script.
+  - 96 points (all 32 cells at rates 0.1 / 0.4 / 0.8) reproduce the Milestone 1 rows in
+    `results/prelim_fine.csv` exactly, every column.
+  - Seed 5489 equals the default on Mesh but not on Torus (expected: `srand` changes
+    tie-breaks). The same seed twice gives identical stats; different seeds differ
+    slightly.
+  - Warm-up gives exactly 20,000 measured cycles.
+  - Windows produce one stats block per window.
+- `deadlock_panic` comes from Garnet's NI check (`NetworkInterface.cc` line 485): it
+  panics when an NI finds no free VC for 50,000 consecutive tries. A saturated but
+  live network keeps freeing VCs, so this does not fire on long source queues (Torus
+  at rate 1.0 ran 100k cycles without it). A panicked run aborts before the final
+  stats dump; `phase1_analysis.py` counts it as throughput 0.
+- `scripts/phase1_sweeps.sh` runs every Phase 1 sweep (about 45 minutes on 15 cores,
+  6,075 runs). `analysis/phase1_analysis.py` prints the tables below and writes
+  `results/phase1_saturation_summary.csv`.
+
+#### Phase 1 results
+
+Data: `results/phase1_main.csv` (32 cells x 40 rates 0.025 to 1.0 x seeds 1 to 3,
+5k-cycle warm-up, 20k measured), `results/phase1_vc_neighbor_vc{1,2,8,16}.csv`,
+`results/phase1_deadlock_vc{4,2,1}.csv`, `results/phase1_long100k.csv`.
+
+- **1.2 Warm-up and seeds barely matter.**
+  - 30 of 32 cells give the same saturation rate on all 3 seeds. The other two (Torus
+    bit-reverse, Tree uniform) vary by one rate step (0.025).
+  - The 3-seed mean differs from Milestone 1 in 4 cells, each by at most one step:
+    Ring uniform 0.275 → 0.250, Torus bit-reverse 0.550 → 0.533, Torus transpose
+    0.600 → 0.575, Tree uniform 0.225 → 0.217.
+  - Milestone 1 conclusions stand.
+- **1.1 Injection ceiling = VCs / 5** (details in Section 5.3).
+  - All 11 cells predicted at 1.0 still saturate at exactly 0.8 with rates up to 1.0.
+  - So min(Θ*, Θ_NI) with Θ_NI = VCs / 5 is a measured hardware constant, not a fit.
+- **Baseline comparison on the Phase 1 data** (`python3 analysis/baseline_comparison.py
+  results/phase1_saturation_summary.csv`). Same ranking as Section 3:
+
+  | Predictor | MAE, 27 cells (rel. err.) | MAE, 31 cells (rel. err.) |
+  |---|---|---|
+  | Path-length bound | 0.356 (104.9%) | 0.336 (94.6%) |
+  | Bisection bound | 0.243 (53.6%) | 0.237 (49.9%) |
+  | Betweenness | 0.174 (33.9%) | 0.177 (32.8%) |
+  | Ours (routing-aware) | 0.078 (12.9%) | 0.094 (14.5%) |
+  | Ours + Θ_NI = 0.8 | 0.027 (6.1%) | 0.023 (5.3%) |
+
+  The 27 cells exclude tornado and Ring uniform. Relative error is relative to the
+  simulation.
+- **1.3 100k measured cycles confirm the 20k calls.**
+  - 31 of 32 cells give the same saturation rate (seed 1). Torus uniform is one step
+    lower (0.725 vs. 0.750).
+  - New: Ring transpose and Ring bit-reverse **deadlock** in the 100k runs at every
+    rate from their saturation point (0.30) up. The deadlock panic fired in all 29 runs
+    per cell.
+  - At 20k cycles those cells only looked saturated. Ring uniform also deadlocks
+    (0.25 and up).
+  - So Ring deadlock is not limited to uniform traffic. Phase 3 should predict it from
+    the channel dependency graph.
+- **1.4 Deadlock stress test** (uniform, rates 0.70 to 1.00 in steps of 0.05, 5 seeds,
+  200k measured cycles, 20k-cycle windows; 35 runs per row):
+
+  | Topology | 4 VCs | 2 VCs | 1 VC |
+  |---|---|---|---|
+  | Torus (under test) | 1 / 35 deadlocked | 35 / 35 (panic) | 35 / 35 (panic) |
+  | Ring (positive control) | 35 / 35 (panic) | 35 / 35 | 35 / 35 |
+  | Mesh XY (negative control) | 0 / 35, throughput 0.629 | 0 / 35, 0.305 | 0 / 35, 0.129 |
+
+  - The single 4-VC Torus deadlock was at rate 0.95, seed 3. Throughput was a steady
+    0.734 for 8 windows (160k cycles), fell in window 9, and was zero in window 10.
+  - It formed too late for the 50k-cycle panic in that run. Re-running the same point
+    for 300k cycles (deterministic) hits Garnet's panic "Possible network deadlock in
+    vnet: 0" at cycle ~231k.
+  - Conclusion for the report: Torus with Garnet's default 4 VCs and no dateline can
+    deadlock, but rarely. The other 34 of 35 high-load runs stayed live at 0.734 for
+    200k cycles. With fewer VCs, it deadlocks every time.
+  - Mesh with XY routing never deadlocks, as theory says.
+  - This replaces "no Torus deadlock seen yet".
+- Not done: 1.5 per-link counters (NICE; needs a C++ change and a gem5 rebuild).
+- Disk: `results/runs/` is now ~8.8 GB (gitignored). Only the CSVs are tracked.
 
 ### Phase 2: Core contribution, answering the TA (about 2 days)
 

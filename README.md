@@ -42,16 +42,20 @@ python scripts/sweep.py --num-cpus 16 --rates $(seq 0.025 0.025 0.8) \
 # Plots
 python analysis/plot_networks.py
 python analysis/prelim_results.py results/prelim_fine.csv
+
+# Phase 1: seeds, warm-up, rates to 1.0, VC sweep, deadlock stress, long runs (~45 min)
+bash scripts/phase1_sweeps.sh
+python analysis/phase1_analysis.py
 ```
 
-`scripts/sweep.py` symlinks `topologies/` into gem5 and sets clocks correctly. Useful flags: `--topologies`, `--patterns`, `--rates`, `--vcs`, `--jobs`, `--timeout`.
+`scripts/sweep.py` symlinks `topologies/` into gem5 and sets clocks correctly. Useful flags: `--topologies`, `--patterns`, `--rates`, `--vcs`, `--seeds`, `--warmup-cycles`, `--window-cycles`, `--jobs`, `--timeout`. It refuses to overwrite an existing `--out` CSV unless you pass `--force`.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `topologies/` | Ring, Torus, Tree (Mesh is built into gem5) |
-| `scripts/` | `sweep.py` |
+| `scripts/` | `sweep.py`, `garnet_synth.py` (gem5's synthetic-traffic config + seed, warm-up, stats windows), `phase1_sweeps.sh` |
 | `analysis/` | `noc_model.py` (shared traffic, topologies, routing, predictors) + analysis and plotting scripts |
 | `results/` | CSVs (+ `runs/`) |
 | `figures/` | `networks.png`, `prelim_results.png` |
