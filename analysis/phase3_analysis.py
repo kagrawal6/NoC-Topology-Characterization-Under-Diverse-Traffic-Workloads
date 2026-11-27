@@ -1,0 +1,351 @@
+"""Phase 3 analysis: channel dependency graphs, deadlock stress, dateline VCs.
+
+One section per task in Documentation/Milestone_2.md (3.1 to 3.3). Inputs are
+the CSVs from scripts/phase1_sweeps.sh, phase2_sweeps.sh and phase3_sweeps.sh.
+A run counts as deadlocked under phase1_analysis.collapsed().
+
+Writes:
+    results/phase3_cdg_summary.csv       CDG cycles vs. observed deadlock (3.1, 3.2)
+    results/phase3_dateline_summary.csv  saturation with dateline VCs vs. model (3.3)
+    figures/cdg.png, figures/dateline.png
+
+Usage:
+    python analysis/phase3_analysis.py
+"""
+
+import math
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+import noc_model as nm
+from phase1_analysis import collapsed, saturation_by_seed
+from prelim_results import COLORS, LABELS, MARKERS
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = ROOT / "results"
+FIG = ROOT / "figures"
+K = 4
+RING_TOPOLOGIES = ["Ring", "Torus"]
+SHORT = {"uniform_random": "uniform", "transpose": "transpose",
+         "bit_complement": "bit-comp.", "bit_reverse": "bit-rev.",
+         "bit_rotation": "bit-rot.", "shuffle": "shuffle", "tornado": "tornado",
+         "neighbor": "neighbor"}
+
+
+def load(glob):
+    frames = [pd.read_csv(p) for p in sorted(RESULTS.glob(glob))]
+    if not frames:
+        return None
+    df = pd.concat(frames, ignore_index=True)
+    if "dateline" not in df:
+        df["dateline"] = False
+    return df
+
+
+def deadlock_counts(df):
+    """deadlocked / runs per (topology, pattern, vcs)."""
+    df = df.assign(collapsed=collapsed(df))
+    return (df.groupby(["topology", "pattern", "vcs"])
+            .agg(runs=("seed", "count"), deadlocked=("collapsed", "sum"),
+                 throughput=("throughput", "mean"))
+            .reset_index())
+
+
+# ------------------------------------------------------------------- 3.1, 3.2
+
+def cdg_summary():
+    print("=== 3.1: channel dependency graph per topology and traffic pattern ===")
+    rows = []
+    for topo in nm.TOPOLOGIES:
+        for pat in nm.PATTERNS:
+            g = nm.channel_dependency_graph(topo, pat, K)
+            cycle = nm.find_cycle(g)
+            row = {"topology": topo, "pattern": pat, "channels": len(g),
+                   "dependencies": sum(len(v) for v in g.values()),
+                   "cdg_cyclic": cycle is not None,
+                   "cycle_length": len(cycle) if cycle else 0}
+            if topo in RING_TOPOLOGIES:
+                dl = nm.find_cycle(nm.channel_dependency_graph(topo, pat, K, dateline=True))
+                row["cdg_cyclic_dateline"] = dl is not None
+            rows.append(row)
+    s = pd.DataFrame(rows)
+
+    print("\n=== 3.2: observed deadlock, no dateline (200k cycles, rates 0.70 to 1.00, 5 seeds) ===")
+    stress = pd.concat([d for d in (load("phase1_deadlock_vc*.csv"),
+                                    load("phase3_cdg_stress_vc*.csv")) if d is not None],
+                       ignore_index=True)
+    stress = stress[~stress["dateline"]]
+    counts = deadlock_counts(stress)
+    for v in sorted(counts["vcs"].unique()):
+        c = counts[counts["vcs"] == v]
+        s = s.merge(c[["topology", "pattern", "deadlocked", "runs"]]
+                    .rename(columns={"deadlocked": f"deadlocked_vc{v}", "runs": f"runs_vc{v}"}),
+                    on=["topology", "pattern"], how="left")
+    long = pd.read_csv(RESULTS / "phase1_saturation_summary.csv")
+    s = s.merge(long[["topology", "pattern", "long100k_deadlock_rate"]],
+                on=["topology", "pattern"], how="left")
+    dl_cols = [c for c in s.columns if c.startswith("deadlocked_vc")]
+    run_cols = [c for c in s.columns if c.startswith("runs_vc")]
+    s["deadlocked"] = s[dl_cols].sum(axis=1, min_count=1)
+    s["runs"] = s[run_cols].sum(axis=1, min_count=1)
+    print(s.drop(columns=["channels", "dependencies"]).to_string(index=False))
+
+    tested = s[s["runs"] > 0]
+    cyc, acyc = tested[tested["cdg_cyclic"]], tested[~tested["cdg_cyclic"]]
+    print(f"\ncells stress-tested: {len(tested)}")
+    print(f"  CDG cyclic:  {len(cyc)} cells, {int((cyc['deadlocked'] > 0).sum())} deadlocked; "
+          f"{int(cyc['deadlocked'].sum())} / {int(cyc['runs'].sum())} runs")
+    print(f"  CDG acyclic: {len(acyc)} cells, {int((acyc['deadlocked'] > 0).sum())} deadlocked; "
+          f"{int(acyc['deadlocked'].sum())} / {int(acyc['runs'].sum())} runs")
+    for v in sorted(counts["vcs"].unique()):
+        c = tested[tested[f"runs_vc{v}"] > 0]
+        cc, ca = c[c["cdg_cyclic"]], c[~c["cdg_cyclic"]]
+        print(f"  {v} VCs: cyclic {int(cc[f'deadlocked_vc{v}'].sum())} / {int(cc[f'runs_vc{v}'].sum())}, "
+              f"acyclic {int(ca[f'deadlocked_vc{v}'].sum())} / {int(ca[f'runs_vc{v}'].sum())}")
+    if "cdg_cyclic_dateline" in s:
+        print(f"Ring/Torus cells still cyclic with dateline classes: "
+              f"{int(s['cdg_cyclic_dateline'].fillna(False).sum())}")
+
+    out = RESULTS / "phase3_cdg_summary.csv"
+    s.to_csv(out, index=False)
+    print(f"wrote {out}")
+    return s
+
+
+# ------------------------------------------------------------------------ 3.3
+
+def dateline_stress():
+    print("\n=== 3.3: dateline deadlock test (same stress setup) ===")
+    dl = load("phase3_dateline_stress_vc*.csv")
+    if dl is None:
+        print("no data")
+        return None
+    base = pd.concat([d for d in (load("phase1_deadlock_vc*.csv"),
+                                  load("phase3_cdg_stress_vc*.csv")) if d is not None],
+                     ignore_index=True)
+    keys = ["topology", "pattern", "vcs"]
+    t = deadlock_counts(dl).merge(
+        deadlock_counts(base).rename(columns={"runs": "runs_no_dl", "deadlocked": "deadlocked_no_dl",
+                                              "throughput": "throughput_no_dl"}),
+        on=keys, how="left")
+    # Mean accepted throughput at offered 0.70 to 1.00 is not the saturation
+    # rate: flows that avoid the bottleneck keep injecting past saturation.
+    print(t[["topology", "pattern", "vcs", "deadlocked_no_dl", "runs_no_dl", "deadlocked", "runs",
+             "throughput_no_dl", "throughput"]].round(3).to_string(index=False))
+    print(f"dateline runs deadlocked: {int(t['deadlocked'].sum())} / {int(t['runs'].sum())}; "
+          f"same cells without dateline: {int(t['deadlocked_no_dl'].sum())} / {int(t['runs_no_dl'].sum())}")
+    residual = t[(t["deadlocked"] > 0) & (t["deadlocked_no_dl"] > 0)]
+    fixed = t[(t["deadlocked"] == 0) & (t["deadlocked_no_dl"] > 0)]
+    print(f"  fixed (were deadlocking, now 0): {len(fixed)} cells; "
+          f"still deadlocking with dateline: {len(residual)} cells")
+    if len(residual):
+        print(residual[["topology", "pattern", "vcs", "deadlocked", "runs"]].to_string(index=False))
+    return t
+
+
+def cell_saturation(df):
+    s = saturation_by_seed(df)
+    return s[["topology", "pattern", "simulated_saturation", "deadlock_rate", "zero_load_latency"]]
+
+
+def dateline_throughput():
+    print("\n=== 3.3: saturation with dateline VCs (5k warm-up, 20k cycles, seed 1) ===")
+    baselines = {4: pd.read_csv(RESULTS / "phase1_main.csv").query("seed == 1"),
+                 8: pd.read_csv(RESULTS / "phase2_vc8.csv")}
+    parts = []
+    for v, base in baselines.items():
+        path = RESULTS / f"phase3_dateline_vc{v}.csv"
+        if not path.exists():
+            continue
+        dl = cell_saturation(pd.read_csv(path))
+        no = cell_saturation(base[base["topology"].isin(RING_TOPOLOGIES)])
+        t = dl.merge(no, on=["topology", "pattern"], suffixes=("", "_no_dl"))
+        t["vcs"] = v
+        t["predicted"] = [nm.dateline_saturation(r.topology, r.pattern, K, v) for r in t.itertuples()]
+        t["predicted_no_dl"] = [nm.capacity_saturation(r.topology, r.pattern, K, v)
+                                for r in t.itertuples()]
+        parts.append(t)
+    if not parts:
+        print("no data")
+        return None
+    t = pd.concat(parts, ignore_index=True)
+    cols = ["vcs", "topology", "pattern", "predicted_no_dl", "simulated_saturation_no_dl",
+            "deadlock_rate_no_dl", "predicted", "simulated_saturation", "deadlock_rate",
+            "zero_load_latency_no_dl", "zero_load_latency"]
+    print(t[cols].round(3).to_string(index=False))
+
+    for v, g in t.groupby("vcs"):
+        err = (g["simulated_saturation"] - g["predicted"]).abs()
+        err_no = (g["simulated_saturation"] - g["predicted_no_dl"]).abs()
+        changed = g[(g["predicted"] - g["predicted_no_dl"]).abs() > 1e-9]
+        print(f"\n{v} VCs, dateline: MAE {err.mean():.3f} with VC classes in the model, "
+              f"{err_no.mean():.3f} without ({len(g)} cells); "
+              f"{len(changed)} cells where the classes change the prediction")
+        if len(changed):
+            ch_err = (changed["simulated_saturation"] - changed["predicted"]).abs()
+            ch_err_no = (changed["simulated_saturation"] - changed["predicted_no_dl"]).abs()
+            print(f"  on those cells: MAE {ch_err.mean():.3f} with classes, {ch_err_no.mean():.3f} without")
+        print(f"  dateline cells that deadlocked: {int(g['deadlock_rate'].notna().sum())}; "
+              f"without dateline: {int(g['deadlock_rate_no_dl'].notna().sum())}")
+        dt0 = (g["zero_load_latency"] - g["zero_load_latency_no_dl"]).abs().max()
+        print(f"  max change in zero-load latency: {dt0:.3f} cycles")
+
+    out = RESULTS / "phase3_dateline_summary.csv"
+    t.to_csv(out, index=False)
+    print(f"wrote {out}")
+    return t
+
+
+# -------------------------------------------------------------------- figures
+
+def ring_position(a, b, n, radius):
+    """Midpoint angle of link a -> b on a ring of n routers drawn as a circle."""
+    mid = a + 0.5 if (b - a) % n == 1 else b + 0.5
+    theta = math.pi / 2 - 2 * math.pi * mid / n
+    return radius * math.cos(theta), radius * math.sin(theta)
+
+
+def draw_ring_cdg(ax, dateline):
+    """Clockwise channels of the 16-router ring under uniform traffic."""
+    n = K * K
+    g = nm.channel_dependency_graph("Ring", "uniform_random", K, dateline=dateline)
+    cw = {c: deps for c, deps in g.items() if (c[1] - c[0]) % n == 1}
+
+    def pos(c):
+        r = 1.0 if not dateline or c[2] == 0 else 1.35
+        return ring_position(c[0], c[1], n, r)
+
+    for i in range(n):
+        t = math.pi / 2 - 2 * math.pi * i / n
+        ax.plot(0.62 * math.cos(t), 0.62 * math.sin(t), "o", color="0.8", ms=12, zorder=1)
+        ax.text(0.62 * math.cos(t), 0.62 * math.sin(t), str(i), ha="center", va="center",
+                fontsize=8, zorder=2)
+    cycle = nm.find_cycle(cw)
+    on_cycle = set(zip(cycle, cycle[1:] + cycle[:1])) if cycle else set()
+    for c, deps in cw.items():
+        for d in deps:
+            if d not in cw:
+                continue
+            hot = (c, d) in on_cycle
+            ax.annotate("", xy=pos(d), xytext=pos(c),
+                        arrowprops=dict(arrowstyle="-|>", lw=2 if hot else 0.6,
+                                        color="#d62728" if hot else "0.6",
+                                        shrinkA=4, shrinkB=4,
+                                        connectionstyle="arc3,rad=0.15"))
+    for c in cw:
+        x, y = pos(c)
+        cls1 = dateline and c[2] == 1
+        ax.plot(x, y, "s", ms=7, color="#1f77b4" if not cls1 else "#2ca02c", zorder=3)
+    if dateline:
+        x, y = ring_position(n - 1, 0, n, 1.55)
+        ax.plot([0.75 * x / 1.55, x], [0.75 * y / 1.55, y], "k--", lw=1)
+        ax.text(x, y + 0.06, "dateline", ha="center", fontsize=9)
+    ax.plot([], [], "s", color="#1f77b4", label="class 0 channel" if dateline else "channel")
+    if dateline:
+        ax.plot([], [], "s", color="#2ca02c", label="class 1 channel")
+    ax.legend(loc="lower center", fontsize=9, frameon=False, ncol=2,
+              bbox_to_anchor=(0.5, -0.04))
+    ax.set_aspect("equal")
+    ax.set_xlim(-1.5, 1.5)
+    ax.set_ylim(-1.55, 1.7)
+    ax.axis("off")
+    return cycle
+
+
+def plot_cdg(s):
+    FIG.mkdir(exist_ok=True)
+    fig, axes = plt.subplots(1, 3, figsize=(16, 5.4),
+                             gridspec_kw={"width_ratios": [1, 1, 1.5]})
+    cycle = draw_ring_cdg(axes[0], dateline=False)
+    axes[0].set_title(f"(A) Ring, uniform: CDG has a cycle\n"
+                      f"({len(cycle)} clockwise channels, red)", fontsize=11)
+    draw_ring_cdg(axes[1], dateline=True)
+    axes[1].set_title("(B) Ring + dateline VC classes: acyclic\n"
+                      "(class 0 never wraps; class 1 never reaches the dateline again)",
+                      fontsize=11)
+
+    ax = axes[2]
+    topos, pats = nm.TOPOLOGIES, nm.PATTERNS
+    grid = np.zeros((len(topos), len(pats)))
+    for i, t in enumerate(topos):
+        for j, p in enumerate(pats):
+            r = s[(s["topology"] == t) & (s["pattern"] == p)].iloc[0]
+            grid[i, j] = 1 if r["cdg_cyclic"] else 0
+            runs = r["runs"]
+            label = "-" if pd.isna(runs) else f"{int(r['deadlocked'])}/{int(runs)}"
+            ax.text(j, i, label, ha="center", va="center", fontsize=8.5,
+                    color="white" if r["cdg_cyclic"] else "black")
+    ax.imshow(grid, cmap=plt.matplotlib.colors.ListedColormap(["#c7e9c0", "#d62728"]),
+              aspect="auto", vmin=0, vmax=1)
+    ax.set_xticks(range(len(pats)), [SHORT[p] for p in pats], rotation=35, ha="right")
+    ax.set_yticks(range(len(topos)), [LABELS[t] for t in topos])
+    ax.set_title("(C) CDG cyclic (red) vs. acyclic (green);\n"
+                 "text: deadlocked / stress runs at 1, 2, 4 VCs, no dateline", fontsize=11)
+    fig.tight_layout()
+    out = FIG / "cdg.png"
+    fig.savefig(out, dpi=200)
+    plt.close(fig)
+    print(f"wrote {out}")
+
+
+def plot_dateline(t):
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+    ax = axes[0]
+    curves = [("phase1_main.csv", 4, False, "No dateline, 4 VCs", "#d62728", ":"),
+              ("phase3_dateline_vc4.csv", 4, True, "Dateline, 4 VCs (2 per class)", "#2ca02c", ":"),
+              ("phase2_vc8.csv", 8, False, "No dateline, 8 VCs", "#d62728", "-"),
+              ("phase3_dateline_vc8.csv", 8, True, "Dateline, 8 VCs (4 per class)", "#2ca02c", "-")]
+    for csv, v, dl, label, color, ls in curves:
+        path = RESULTS / csv
+        if not path.exists():
+            continue
+        g = pd.read_csv(path)
+        g = g[(g["topology"] == "Ring") & (g["pattern"] == "uniform_random")]
+        if "seed" in g and g["seed"].notna().any():
+            g = g[g["seed"] == 1]
+        g = g.sort_values("rate")
+        g.loc[g["deadlock_panic"], "throughput"] = 0.0
+        ax.plot(g["rate"], g["throughput"], ls=ls, color=color, lw=2, label=label)
+    ax.plot([0, 1], [0, 1], color="0.8", lw=1)
+    ax.axhline(nm.routed_saturation("Ring", "uniform_random", K), color="0.4", lw=1, ls="--")
+    ax.text(0.02, 0.51, "bandwidth bound 0.5", fontsize=8, color="0.3")
+    ax.set_xlabel("offered rate (flits/core/cycle)")
+    ax.set_ylabel("accepted throughput (flits/core/cycle)")
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 0.6)
+    ax.set_title("(A) Ring, uniform: the dateline removes the collapse", fontsize=11)
+    ax.legend(fontsize=8, loc="upper right")
+
+    ax = axes[1]
+    for (topo, v), g in t.groupby(["topology", "vcs"]):
+        ax.scatter(g["predicted"], g["simulated_saturation"], marker=MARKERS[topo],
+                   s=60 if v == 8 else 45, facecolor=COLORS[topo] if v == 8 else "none",
+                   edgecolor=COLORS[topo], lw=1.5, label=f"{LABELS[topo]}, {v} VCs")
+    ax.plot([0, 1], [0, 1], color="0.5", lw=1, ls="--")
+    ax.set_xlabel("predicted saturation, dateline model (per-class capacity)")
+    ax.set_ylabel("simulated saturation, dateline")
+    ax.set_xlim(0, 1.05)
+    ax.set_ylim(0, 1.05)
+    ax.set_title("(B) Dateline cells: model vs. gem5", fontsize=11)
+    ax.legend(fontsize=8, loc="upper left")
+    fig.tight_layout()
+    out = FIG / "dateline.png"
+    fig.savefig(out, dpi=200)
+    plt.close(fig)
+    print(f"wrote {out}")
+
+
+def main():
+    s = cdg_summary()
+    plot_cdg(s)
+    dateline_stress()
+    t = dateline_throughput()
+    if t is not None:
+        plot_dateline(t)
+
+
+if __name__ == "__main__":
+    main()

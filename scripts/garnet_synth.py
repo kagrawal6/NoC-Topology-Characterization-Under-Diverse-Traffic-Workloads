@@ -35,6 +35,8 @@
 #   --window-ticks  after warm-up, dump and reset stats every window, so
 #                   stats.txt holds one block per window (throughput over
 #                   time, used to tell deadlock from saturation).
+#   --dateline      dateline VC classes on Ring and Torus links; needs gem5
+#                   built with patches/gem5-dateline.patch.
 
 import argparse
 import ctypes
@@ -151,6 +153,13 @@ parser.add_argument(
     type=int,
     default=0,
     help="After warm-up, dump and reset stats every this many ticks.",
+)
+
+parser.add_argument(
+    "--dateline",
+    action="store_true",
+    help="Split each vnet's VCs into two dateline classes on ring links "
+    "(topologies/Ring.py, Torus.py). Needs an even --vcs-per-vnet.",
 )
 
 #

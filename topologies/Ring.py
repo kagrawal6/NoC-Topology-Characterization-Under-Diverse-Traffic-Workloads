@@ -6,8 +6,9 @@ from m5.params import *
 # Bidirectional ring of num_cpus routers. Router i hosts cache i and directory i.
 # All links have weight 1, so table routing takes the shortest direction
 # (ties at distance N/2 are broken randomly per hop).
-# No dateline VCs: the ring has cyclic channel dependencies and can deadlock
-# near saturation.
+# By default there are no dateline VCs: the ring has cyclic channel
+# dependencies and can deadlock near saturation. With --dateline (patched
+# gem5), the links between routers N-1 and 0 are the dateline.
 
 
 class Ring(SimpleTopology):
@@ -41,9 +42,13 @@ class Ring(SimpleTopology):
             link_count += 1
         network.ext_links = ext_links
 
+        dateline = getattr(options, "dateline", False)
         int_links = []
         for i in range(num_routers):
             nxt = (i + 1) % num_routers
+            classes = (
+                {"vc_class_dim": 0, "dateline": nxt == 0} if dateline else {}
+            )
             for src, dst, out_dir, in_dir in [
                 (i, nxt, "CW", "CCW"),
                 (nxt, i, "CCW", "CW"),
@@ -57,6 +62,7 @@ class Ring(SimpleTopology):
                         dst_inport=in_dir,
                         latency=link_latency,
                         weight=1,
+                        **classes,
                     )
                 )
                 link_count += 1

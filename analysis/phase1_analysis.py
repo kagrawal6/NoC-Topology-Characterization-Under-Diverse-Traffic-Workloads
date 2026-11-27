@@ -124,6 +124,13 @@ def injection_ceiling():
     return t
 
 
+def collapsed(df):
+    """Deadlocked runs: Garnet's panic, or a stats window at or below 10% of the
+    run's mean throughput (a live but slow network keeps every window near its
+    mean; comparing with the offered rate would flag slow networks)."""
+    return df["deadlock_panic"] | (df["min_window_throughput"] <= 0.1 * df["throughput"])
+
+
 def deadlock_stress():
     print("\n=== 1.4: deadlock stress (uniform, 200k measured cycles, 20k windows, 5 seeds) ===")
     frames = [pd.read_csv(p) for p in sorted(RESULTS.glob("phase1_deadlock_vc*.csv"))]
@@ -131,7 +138,7 @@ def deadlock_stress():
         print("no data")
         return None
     df = pd.concat(frames, ignore_index=True)
-    df["collapsed"] = df["min_window_throughput"] < 0.1 * df["rate"]
+    df["collapsed"] = collapsed(df)
     t = (df.groupby(["topology", "vcs", "rate"])
          .agg(runs=("seed", "count"),
               deadlock_panic=("deadlock_panic", "sum"),

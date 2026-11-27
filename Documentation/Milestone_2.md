@@ -65,13 +65,14 @@ strengthens it), **NICE** (only if time allows).
   **Update (Phase 1):** longer runs show Torus does deadlock: every time with 1 or
   2 VCs, and in 1 of 35 runs with 4 VCs. Ring deadlocks on transpose and bit-reverse
   too, not only on uniform.
-- **Before starting Phase 2 or later, read "What Phase 1 changes for Phases 2 to 5"
-  in Section 7.** The biggest items: longer links cut throughput, which affects the
-  wire-length experiment; a dateline halves the injection ceiling; and a per-pattern
-  channel dependency graph predicts exactly which runs deadlock.
+  **Update (Phase 3):** the pattern-restricted CDG predicts those cells exactly
+  (4 cyclic cells deadlocked in stress tests; 13 acyclic cells never). Dateline VC
+  classes make the CDG acyclic and remove the collapse; see Section 7, Phase 3.
+- **Before starting Phase 2 or later, read the "What Phase N changes…" notes in
+  Section 7** (Phase 1 → 2–5, Phase 2 → 3–5, Phase 3 → 4–5).
 - Deadlock is the clearest case where the topology graph is blind. A different
-  graph, the **channel dependency graph**, predicts it (Dally & Seitz 1987).
-  That is a cheap, network-science-flavored addition.
+  graph, the **channel dependency graph**, predicts it (Dally & Seitz 1987), and
+  Phase 3 confirms it in gem5 and shows the dateline fix.
 - Compute is not a bottleneck: the whole 1,056-run sweep takes ~20 minutes
   serially (1 to 2 s per run).
 
@@ -649,18 +650,11 @@ Two quick follow-up checks were run for this list (scratch outputs in
    runs); with 1 or 2 VCs it deadlocks every time. Report the rate as an observation
    (1 in 35 runs of 200k cycles at rates 0.70 to 1.00), not a probability estimate.
 6. **Task 3.3 (dateline) interacts with the injection ceiling.**
-   - A dateline splits each vnet's VCs into two classes, and packets always inject into
-     class 0. So the NI ceiling halves: with 4 VCs total, Θ_NI = 2 / 5 = 0.4.
-   - A dateline Ring with 4 VCs would cap Ring neighbor and tornado at 0.4, and Ring
-     uniform (predicted 0.5) at ≤ 0.4. Don't read that as the network-side cost of the
-     dateline.
-   - Compare at equal VCs per class (e.g. dateline with 8 VCs vs. no dateline with
-     4 VCs, both Θ_NI = 0.8), or report Θ_NI next to every number.
-   - Deadlock evidence: the 4-VC Torus base rate (1 in 35) is too rare to show a fix.
-     Test where the no-dateline network always deadlocks: Ring with 2 or 4 VCs, or
-     Torus with 2 VCs (35 of 35 without dateline). Note that 2 VCs with a dateline means
-     1 VC per class, so Θ_NI = 0.2. Use that test for deadlock yes/no only, not for
-     throughput.
+   - **Superseded by Phase 3:** the shipped patch leaves NI injection unrestricted
+     (classes on router-to-router links only), so Θ_NI stays VCs / 5. Per-class
+     capacity on internal links still applies (Phase 2 note 2, Phase 3 results).
+   - Original sketch (history only): splitting injection into class 0 would halve
+     Θ_NI (0.4 at 4 VCs) and would require comparing at equal VCs per class.
 7. **Task 2.3 (wire-length latency) will also change throughput, not just latency.**
    - Garnet holds a VC until its credit returns, so a longer link means a longer credit
      round trip and fewer packets per VC per cycle. Measured on Mesh with 1-flit packets
@@ -1046,21 +1040,247 @@ in tracked CSVs; rerun properly before quoting in the report):
    - All runs: 5k-cycle warm-up and 20k measured cycles. Long-run and deadlock checks
      ran 100k or 200k cycles.
 
-### Phase 3: Deadlock (about 2 days, highest engineering risk)
+### Phase 3: Deadlock (about 2 days, highest engineering risk) — `[x]` 3.1 to 3.3 done Nov 27; 3.4 not needed
 
 | # | Task | Priority | Details |
 |---|---|---|---|
 | 3.1 | **Channel dependency graph (CDG) analysis** | MUST (cheap) | Nodes = directed links. Edge from link a to link b if some routed path uses a and then b. Build it with NetworkX for each topology + routing function, run `nx.find_cycle` / `nx.simple_cycles`. Expected: Mesh XY acyclic, Tree acyclic, Ring cyclic (both directions), Torus cyclic (within each ring dimension). Dally & Seitz (already cited as `b6`): acyclic CDG ⇒ deadlock-free. Present as "the topology graph cannot see deadlock; the channel dependency graph, derived from topology + routing, can". Figure: CDG of the 16-node ring with the cycle highlighted. **Phase 1 note 4:** also build the CDG per traffic pattern; it predicts exactly which Ring patterns deadlocked. |
 | 3.2 | **Report the Torus result honestly** | MUST | From task 1.4: a cyclic CDG means deadlock is *possible*, not that it *happens* at a given load and VC count. If it never collapses, say so; if it does at 1 to 2 VCs, show it. **Answered in Phase 1 (note 5):** deadlocks in 35 of 35 runs at 1 or 2 VCs and 1 of 35 at 4 VCs. Remaining: the stress test of Torus patterns whose CDG is acyclic (note 4). |
-| 3.3 | **Dateline VCs in Garnet** | SHOULD | See Section 13 for the code path. Sketch: split each vnet's VCs into two classes. Packets start in class 0 (restrict `NetworkInterface::calculateVC`), and move to class 1 after crossing the dateline link of the current dimension (Ring: link between routers 15 and 0; Torus: each row's and column's wrap link, reset to class 0 when turning from X to Y). Restrict `OutputUnit::has_free_vc` and `OutputUnit::select_free_vc` to the packet's class. Store the class bit in `RouteInfo`/`flit`. Rebuild, rerun Ring and Torus sweeps. Expected: Ring uniform no longer collapses and saturates near 0.5 (or below, from halved VCs per class). **Phase 1 note 6:** injecting only into class 0 halves Θ_NI (0.4 at 4 VCs); compare at equal VCs per class, and test deadlock where the baseline always deadlocks. **Phase 2 notes 2 to 3:** the class split also halves internal link capacity (a 4-VC dateline Ring is predicted ≤ 0.25 on uniform); run at 8 VCs, and fix the collapse rule first. |
-| 3.4 | **Fallback if 3.3 runs long** | MUST (decision by ~Dec 1) | Ship 3.1 + 3.2 and list 3.3 as future work. The CDG analysis already gives a graph-based answer to the deadlock question. |
+| 3.3 | **Dateline VCs in Garnet** | SHOULD | See Section 13 for the code path. Sketch: split each vnet's VCs into two classes. Packets start in class 0 (restrict `NetworkInterface::calculateVC`), and move to class 1 after crossing the dateline link of the current dimension (Ring: link between routers 15 and 0; Torus: each row's and column's wrap link, reset to class 0 when turning from X to Y). Restrict `OutputUnit::has_free_vc` and `OutputUnit::select_free_vc` to the packet's class. Store the class bit in `RouteInfo`/`flit`. Rebuild, rerun Ring and Torus sweeps. Expected: Ring uniform no longer collapses and saturates near 0.5 (or below, from halved VCs per class). **Phase 1 note 6:** injecting only into class 0 halves Θ_NI (0.4 at 4 VCs); compare at equal VCs per class, and test deadlock where the baseline always deadlocks. **Phase 2 notes 2 to 3:** the class split also halves internal link capacity (a 4-VC dateline Ring is predicted ≤ 0.25 on uniform); run at 8 VCs, and fix the collapse rule first. **Done with a design change:** classes apply only to router-to-router links (NI unrestricted), so Θ_NI is unchanged. |
+| 3.4 | **Fallback if 3.3 runs long** | MUST (decision by ~Dec 1) | Ship 3.1 + 3.2 and list 3.3 as future work. The CDG analysis already gives a graph-based answer to the deadlock question. **Not needed:** 3.3 is done. |
+
+#### Phase 3 tooling (what changed and how it was checked)
+
+- **`analysis/noc_model.py`** gets the channel dependency graph (CDG), still standard
+  library only:
+  - `garnet_paths`: every router path Garnet's routing can take.
+    - Mesh and Torus: XY; torus ties go either way.
+    - Ring and Tree: all shortest paths.
+  - `channel_dependency_graph(topology, pattern, k, dateline=False)` and
+    `find_cycle`. Uniform traffic uses every source-destination pair, so its CDG is
+    the CDG of the routing function.
+  - Dateline helpers: `link_dimension`, `is_dateline`, `channels`.
+  - `class_link_loads` and `dateline_saturation`: the capacity model with VC classes.
+    - Each class sustains `link_capacity(L, VCs/2)`.
+    - The link as a whole still sustains `link_capacity(L, VCs)`.
+    - Θ_NI is unchanged, because injection is not split (see the gem5 patch below).
+  - Checked: the per-class loads sum to the existing `link_loads` on all 16 Ring and
+    Torus cells. No existing function changed.
+- **`patches/gem5-dateline.patch`**: opt-in dateline VC classes in Garnet, 8 files in
+  `src/mem/ruby/network/garnet/`, about 100 lines. `gem5/` is a submodule pinned to
+  upstream, so the change lives in our repo as a patch (README: `git apply`).
+  - `GarnetIntLink` gets two parameters:
+    - `vc_class_dim` (default -1 = no classes): the ring dimension of the link.
+    - `dateline` (default False).
+  - `RouteInfo` carries the packet's current class and dimension.
+  - `OutputUnit::next_vc_class`: class 1 on a dateline link and on later links of the
+    same dimension; class 0 otherwise, including after turning into a new dimension.
+  - `has_free_vc` / `select_free_vc` search only that half of the vnet's VCs. They are
+    called from `SwitchAllocator`, which also writes the new class into the head
+    flit's route.
+  - **Design choice that differs from the Section 13 sketch:** classes apply only to
+    router-to-router links. Injection and ejection channels cannot be part of a
+    dependency cycle, so the NI may inject into any VC. Θ_NI stays VCs / 5 instead of
+    halving (this removes the Phase 1 note 6 problem).
+  - The same rule is in `noc_model.channels`; the CDG with dateline classes is
+    acyclic for every Ring and Torus pattern.
+- **Topologies and scripts:**
+  - `topologies/Ring.py` and `Torus.py` (and the wire variants that inherit from it)
+    set the two parameters only under `--dateline`. Dateline links:
+    - Ring: routers 15 ↔ 0.
+    - Torus: every row's and column's wraparound link.
+    - X links are dimension 0 and Y links dimension 1.
+  - `scripts/garnet_synth.py` gets `--dateline`.
+  - `scripts/sweep.py` gets:
+    - `--dateline`: refuses odd VC counts and non-ring topologies; adds `_dl` to run
+      directories and a `dateline` column to CSVs.
+    - `--run-dir`, so check runs don't overwrite `results/runs/`.
+- **gem5 rebuild.** `scons` is now installed in `.venv` (it was missing). The build
+  links the same Homebrew Python 3.14 as before. The pre-patch binary is kept as
+  `gem5/build/NULL/gem5.opt.pre_dateline`.
+- **Verification that the patch changes nothing by default:**
+  - 219 runs without `--dateline` were rerun on the new binary. Every column matches
+    the recorded CSVs exactly:
+    - 160 `phase1_main` rows (all 32 cells, 5 rates);
+    - 48 `phase2_wire` rows;
+    - 8 `phase2_vc8` rows;
+    - 3 200k-cycle stress rows, including the rare Torus 4-VC deadlock (seed 3, rate
+      0.95), which is very sensitive to any change.
+  - Scripts: `results/runs/_checks/verify_dateline_patch.sh`, then
+    `verify_dateline_on.sh`.
+- **Verification that the dateline is wired correctly** (config.ini of a `--dateline`
+  run):
+  - Ring: 32 links with `vc_class_dim=0`; `dateline=true` exactly on the 15 ↔ 0 pair.
+  - Torus: 32 links in dimension 0, 32 in dimension 1, 16 dateline links.
+  - With an odd `--vcs`, `sweep.py` refuses to run and gem5 itself fails at startup.
+- **`analysis/phase1_analysis.py`: collapse rule fixed** (Phase 2 note 3) and shared as
+  `collapsed()`.
+  - A run counts as deadlocked if it hits Garnet's panic, or if a window is at or below
+    10% of the run's mean throughput.
+  - There is no per-run best-window column, so the run mean stands in for it.
+  - Verified: identical to the old rule on all 315 Phase 1 stress runs.
+- **`scripts/phase3_sweeps.sh`** (about 3,200 runs) and **`analysis/phase3_analysis.py`**
+  (tables below, `results/phase3_{cdg,dateline}_summary.csv`, `figures/cdg.png`,
+  `figures/dateline.png`).
+
+#### Phase 3 results
+
+**3.1 + 3.2: the pattern CDG predicts deadlock exactly.** Stress setup matches Phase 1
+task 1.4: rates 0.70 to 1.00, 200k measured cycles, 20k windows, 5 seeds, VCs 1 / 2 / 4,
+no dateline. Phase 1 covered Mesh/Torus/Ring uniform; Phase 3 adds the other 7 patterns
+on Ring and Torus (1,470 runs).
+
+| CDG | Cells tested | Cells that deadlocked | Deadlocked / runs |
+|---|---|---|---|
+| Cyclic | 4 (Ring uniform, transpose, bit-reverse; Torus uniform) | 4 | 386 / 420 |
+| Acyclic | 13 (Mesh uniform; Torus × 7 non-uniform; Ring × 5 non-cyclic) | 0 | 0 / 1,365 |
+
+Per VC count, every cyclic cell deadlocks at 1 and 2 VCs (140 / 140). At 4 VCs the same
+cells deadlock in 106 / 140 runs (Torus uniform only 1 / 35; Ring all three patterns
+35 / 35). Every acyclic cell is 0 / 455 at each VC count.
+
+![Channel dependency graphs](../figures/cdg.png)
+
+So a graph derived from topology + routing + traffic predicts deadlock, which the
+topology graph cannot. A cyclic CDG means deadlock is possible, not certain at a given
+load and VC count (Torus uniform at 4 VCs: 1 in 35).
+
+With dateline VC classes the CDG is acyclic for every Ring and Torus pattern (0 of 16
+cells still cyclic).
+
+**3.3: dateline removes the collapse, and the class-aware capacity model fits.**
+
+Deadlock stress with `--dateline` on the previously cyclic cells:
+
+| | Without dateline | With dateline |
+|---|---|---|
+| Deadlocked / runs | 246 / 420 | 35 / 420 |
+| Cells fixed (were deadlocking, now 0) | — | 5 of 6 stressed cells |
+| Still deadlocking | — | Ring transpose at 4 VCs only (35 / 35) |
+
+Ring transpose at 4 VCs with dateline is a residual case. Follow-up 200k-cycle runs
+near saturation (scratch: `results/runs/_checks/phase3_transpose_long.csv`):
+
+- rates ≤ 0.20: 0 panics in 9 runs (survives well past the measured saturation 0.150);
+- rates ≥ 0.25: panics in every run.
+
+At 2 VCs with dateline the same cell survives even rates 0.70 to 1.00. So the dateline
+removes the CDG cycle and the deadlock at and near capacity; under heavy overload with
+2 VCs per class this one cell still hits Garnet's NI threshold. Report as a limitation.
+
+Saturation sweeps (5k warm-up, 20k cycles, seed 1) vs. the class-aware model:
+
+| VCs | MAE, dateline model | MAE, ignoring classes | Cells where classes change the prediction | Deadlock with / without dateline |
+|---|---|---|---|---|
+| 4 | 0.031 | 0.263 | 15 of 16 | 0 / 1 (Ring uniform) |
+| 8 | 0.042 | 0.042 | 0 of 16 | 0 / 1 (Ring uniform) |
+
+At 8 VCs each class has 4 VCs, so per-class capacity equals full-link capacity and the
+two predictors agree. Ring uniform with an 8-VC dateline saturates at 0.275 with no
+deadlock (without dateline it deadlocked at 0.35); predicted 0.5, so the remaining gap
+is router contention, the same kind of gap as Mesh/Torus uniform. Zero-load latency
+changes by at most 0.071 cycles (4 VCs) and 0 (8 VCs).
+
+![Dateline results](../figures/dateline.png)
+
+**Report figures produced:** `cdg.png` (RQ3: topology graph vs. CDG), `dateline.png`
+(RQ3: fix and capacity model).
+
+#### What Phase 3 changes for Phases 4 and 5 (read before starting them)
+
+Quick analytical checks for this list (no new gem5 runs; predictions from
+`noc_model.py` at k = 8 and for wire + dateline):
+
+1. **Task 4.1 (64 cores): the pattern CDG changes in one important place.**
+   - Tornado ≠ neighbor at 8x8 for capacity (already noted): Mesh tornado predicted
+     0.333, neighbor 0.800.
+   - **New:** Torus tornado's pattern CDG is acyclic at 4x4 and **cyclic at 8x8**
+     (full row wrap: 0→1→…→7→0). It is the only (topology, pattern) pair whose
+     cyclic/acyclic status flips from 16 to 64 cores. Dateline classes make it
+     acyclic again. Neighbor on Torus stays acyclic.
+   - So a 64-core Torus tornado stress test without `--dateline` is expected to
+     deadlock (especially at 1–2 VCs), unlike at 16 cores. Treat it like Torus
+     uniform: either run with dateline, or report "cyclic CDG, deadlock possible".
+   - Dateline wrap links are still the row/column wraps; Ring dateline is still
+     0 ↔ N−1. Expect longer runs and more windows for Ring-64 and Torus-8x8.
+2. **Task 4.1 baseline comparison: turn dateline on for Ring and Torus, or the
+   numbers will be deadlock-censored.**
+   - Without dateline, Ring uniform / transpose / bit-reverse stay cyclic and will
+     collapse near the predicted rates (at 64 cores: 0.125 / 0.10 / 0.10). Torus
+     uniform and Torus tornado are cyclic too.
+   - Mesh and Tree stay acyclic; leave dateline off for them.
+   - With dateline, use `dateline_saturation` (not `capacity_saturation`) as the
+     prediction. At 64 cores, 4 VCs: Ring uniform predicted 0.0625 with classes,
+     0.125 without; Torus uniform 0.5 with classes, 0.8 without.
+   - Odd `--vcs` is refused with `--dateline`. Keep even counts.
+   - Analysis scripts still hard-code `K = 4` (Phase 2 note 4), including
+     `phase3_analysis.py`. Pass `k` before analyzing any 64-core CSV.
+3. **Do not combine wire layouts and dateline at 64 cores unless you model both.**
+   - Phase 3 never ran `--dateline` on TorusUnfolded / TorusFolded. Those classes
+     inherit the Torus dateline hooks, so it would run, but the capacity hit stacks:
+     wrap links are both long and class-split.
+   - Model preview, uniform, 8x8:
+     | Layout | 4 VCs no DL | 4 VCs + DL | 16 VCs no DL | 16 VCs + DL |
+     |---|---|---|---|---|
+     | Torus | 0.800 | 0.500 | 1.000 | 1.000 |
+     | TorusFolded | 0.667 | 0.333 | 1.000 | 1.000 |
+     | TorusUnfolded | 0.250 | 0.125 | 1.000 | 0.500 |
+   - Recommendation: keep the wire experiment (2.3) and the dateline experiment (3.3)
+     separate in the report. If 4.1 includes wires, pick one of (no dateline + report
+     CDG risk) or (dateline + enough VCs that per-class capacity is not the story).
+4. **Task 4.2 (real chips): the dateline result is the Ring/Torus talking point.**
+   - Commercial tori (TPU) use dateline or equivalent VC classes; our gem5 patch is a
+     small version of that.
+   - Do **not** claim the dateline restores the full routed prediction. Ring uniform
+     at 8 VCs with dateline saturates at 0.275 vs. predicted 0.5; the leftover is
+     router contention, the same kind of gap as Mesh/Torus uniform.
+   - The residual Ring-transpose overload panic (4-VC dateline, rates ≥ 0.25) is a
+     caveat, not the headline. Near and below measured saturation (≤ 0.20) it is
+     fine; at 2 VCs with dateline the same cell survived rates 0.70–1.00.
+5. **Report (5.2, 5.3, 5.4).**
+   - RQ3 method is now complete: CDG cycle detection + stress confirmation + dateline
+     as the constructive fix. Update the RQ3 "invisible to the graph" list: deadlock
+     is visible once you build the CDG; the remaining invisible piece is router
+     contention.
+   - Method must state the design choice: VC classes on router-to-router links only;
+     NI injection unrestricted, so Θ_NI is unchanged. This supersedes Phase 1 note 6
+     (that note assumed injection into class 0 only).
+   - Prefer `cdg.png` and `dateline.png` over regenerating `prelim_results.png` for
+     the deadlock story. Figure budget is tighter: these two are must-haves alongside
+     baseline_comparison and wire_latency (Phase 2 note 8). Drop or slide-only:
+     `latency_vs_load`, old `prelim_results`.
+   - Limitations to list: Ring transpose + 4-VC dateline under heavy overload; NI
+     unrestricted (differs from some textbook sketches); 1-flit packets; synthetic
+     stationary traffic; single Garnet router.
+   - Seeds: CDG stress used 5 seeds; dateline throughput sweeps used 1 seed
+     (same as Phase 2 VC sweeps).
+   - Section 12 "exclude Ring transpose / bit-reverse" decision: with dateline those
+     cells have measurable saturation (0.150 / 0.175 at 4 VCs, close to 0.167). Prefer
+     reporting the with-dateline numbers over dropping the cells.
+6. **Any further gem5 C++ change (1.5 per-link counters, 4.3 many-to-few) needs the
+   same verification bar as the dateline patch.**
+   - Re-apply `patches/gem5-dateline.patch` after every `git submodule update`.
+   - Rebuild with `.venv` scons (`pip install scons` if missing). Keep
+     `gem5.opt.pre_dateline` only as a reference; the live binary is the patched one.
+   - Rerun a no-`--dateline` bit-identical sample against Phase 1/2 CSVs before trusting
+     new results (Phase 3 used 219 runs, including the rare Torus 4-VC deadlock seed).
+   - Then confirm `--dateline` still sets `vc_class_dim` / `dateline` in config.ini.
+7. **Still open from earlier phases (not fixed in Phase 3).**
+   - Phase 2 note 1: `link_capacity` / `injection_ceiling` still assume R = 1.
+     Latency helpers already take `router_latency`. Only matters if a run changes
+     `--router-latency`.
+   - Phase 2 note 4: `K = 4` hard-coded in analysis scripts.
+   - Phase 2 note 5: Tree has no wire-latency hook for 8x8 H-tree.
+   - Collapse rule in `phase1_analysis.collapsed()` uses the run mean as the
+     reference (no per-run best-window column). Fine for Phase 3; if 64-core windows
+     are noisy, add `max_window_throughput` to the CSV first.
 
 ### Phase 4: Scale and real chips (1 to 2 days)
 
 | # | Task | Priority | Details |
 |---|---|---|---|
-| 4.1 | **64-core subset** | SHOULD | 8x8 Mesh and Torus, 64-node Ring, 64-leaf Tree (127 routers). Patterns: uniform, transpose, bit-complement, tornado, neighbor (tornado ≠ neighbor at 8x8). Re-run the baseline comparison (2.1) at 64 cores. Analytical preview below the table. **Phase 1 note 10:** use windows and panic handling for Ring and Torus; recompute the pattern CDGs at 8x8. **Phase 2 notes 4 to 5:** `K = 4` is hard-coded in the analysis scripts; Tree needs a latency hook if wires are included. |
-| 4.2 | **Real-chip case study** | SHOULD | Intel Xeon ring → mesh (Skylake-SP, 2017); Google TPU v4 3D torus with optical reconfiguration (Jouppi et al., ISCA 2023); GPU many-to-few-to-many traffic (Bakhoda et al., MICRO 2010, already cited). Tie each to a result: ring bisection limit, torus wrap links + deadlock avoidance, hotspot traffic and the endpoint limit. |
+| 4.1 | **64-core subset** | SHOULD | 8x8 Mesh and Torus, 64-node Ring, 64-leaf Tree (127 routers). Patterns: uniform, transpose, bit-complement, tornado, neighbor (tornado ≠ neighbor at 8x8). Re-run the baseline comparison (2.1) at 64 cores. Analytical preview below the table. **Phase 1 note 10:** use windows and panic handling for Ring and Torus; recompute the pattern CDGs at 8x8. **Phase 2 notes 4 to 5:** `K = 4` is hard-coded in the analysis scripts; Tree needs a latency hook if wires are included. **Phase 3 notes 1 to 3, 6:** Torus tornado CDG becomes cyclic at 8x8; use `--dateline` for Ring/Torus saturation numbers; do not stack wires + dateline without modeling both; `K = 4` still hard-coded. |
+| 4.2 | **Real-chip case study** | SHOULD | Intel Xeon ring → mesh (Skylake-SP, 2017); Google TPU v4 3D torus with optical reconfiguration (Jouppi et al., ISCA 2023); GPU many-to-few-to-many traffic (Bakhoda et al., MICRO 2010, already cited). Tie each to a result: ring bisection limit, torus wrap links + deadlock avoidance, hotspot traffic and the endpoint limit. **Phase 3 note 4:** dateline is the talking point; do not claim it restores full predicted throughput. |
 | 4.3 | **Many-to-few traffic** | NICE | Garnet's `--single-dest-id` only makes everyone send to one node (trivial 1/N limit). A real many-to-few pattern (k memory-controller nodes) needs a new case in `GarnetSyntheticTraffic.cc`. Same rebuild as 1.5 / 3.3. |
 | 4.4 | **Cost-normalized comparison** | NICE | Saturation per link, per router port, or per unit of wire length (from 2.3). |
 
@@ -1086,9 +1306,9 @@ more patterns.
 | # | Task | Priority |
 |---|---|---|
 | 5.1 | New Related Work section (Section 8 citations + positioning paragraph) | MUST |
-| 5.2 | Rewrite abstract, RQs (Section 9), method (warm-up, seeds, routing via link weights), results. See Phase 2 notes 6 and 9 ("parameter-free" wording, RQ3 framing, seeds per dataset) | MUST |
-| 5.3 | Figures: baseline comparison; predicted vs. simulated with endpoint cap; CDG; wire-latency T0; Ring before/after dateline (if 3.3 done); 64-core table. Phase 2 note 8: about 5 figures fit in 10 pages | MUST |
-| 5.4 | Limitations: synthetic stationary traffic (Bogdan & Marculescu), 1-flit packets, 16 cores, single router microarchitecture. Add the unexplained gaps in Phase 2 note 7 | MUST |
+| 5.2 | Rewrite abstract, RQs (Section 9), method (warm-up, seeds, routing via link weights), results. See Phase 2 notes 6 and 9; Phase 3 note 5 (NI unrestricted, CDG method complete, with-dateline Ring cells) | MUST |
+| 5.3 | Figures: baseline comparison; predicted vs. simulated with endpoint cap; CDG; wire-latency T0; Ring before/after dateline; 64-core table. Phase 2 note 8 + Phase 3 note 5: `cdg.png` and `dateline.png` are must-haves within the ~5-figure budget | MUST |
+| 5.4 | Limitations: synthetic stationary traffic (Bogdan & Marculescu), 1-flit packets, 16 cores, single router microarchitecture. Add Phase 2 note 7 gaps and Phase 3 note 5 (Ring-transpose overload, NI unrestricted) | MUST |
 | 5.5 | Slides (reuse the Milestone 1 figure style); dry run | MUST |
 | 5.6 | Update `README.md` and `Project_Documentation.md` with final numbers | SHOULD |
 
@@ -1288,6 +1508,9 @@ These keep our Milestone 1 structure but answer the TA's points.
 - In RQ3, the injection limit and the long-link bandwidth loss are now predicted
   (VCs, link and router latency), so "invisible to the graph" leaves router contention
   and deadlock (Phase 2 note 6).
+- **Phase 3:** deadlock is visible once you build the pattern CDG (and the dateline
+  removes the cycle). What remains invisible to any of these graphs is router
+  contention (Ring uniform with 8-VC dateline: 0.275 vs. predicted 0.5).
 
 ---
 
@@ -1336,8 +1559,9 @@ Final due date: **fill in** (first week of December). Suggested schedule from No
 
 ## 12. Open decisions
 
-- [ ] Do we attempt the dateline C++ change (3.3), or ship the CDG analysis (3.1) and
-      list dateline VCs as future work? Decide by Dec 1.
+- [x] Do we attempt the dateline C++ change (3.3), or ship the CDG analysis (3.1) and
+      list dateline VCs as future work? **Done: both.** Patch in `patches/gem5-dateline.patch`;
+      classes on router-to-router links only (Θ_NI unchanged).
 - [ ] Which relative-error definition do we use in the final (divide by sim or by
       prediction)? Pick one and use it everywhere.
 - [ ] Do we include 64 cores (4.1) or keep the scope at 16?
@@ -1345,7 +1569,8 @@ Final due date: **fill in** (first week of December). Suggested schedule from No
       (all links 2 tiles)? Unfolded is simpler and makes the point more strongly;
       folded is what real chips do. Could show both.
 - [ ] Do we keep tornado as a separate column at 64 cores (it differs from neighbor
-      there)?
+      there)? **Phase 3 note 1:** yes if 4.1 is done — Torus tornado also becomes
+      CDG-cyclic at 8x8, so it is a new deadlock case, not a duplicate of neighbor.
 - Phase 2 applied the recommended options for the next three decisions and shows
   both alternatives where they differ. Confirm before writing the report.
 - [ ] Final numbers from the Phase 1 dataset (`results/phase1_saturation_summary.csv`)
@@ -1354,6 +1579,9 @@ Final due date: **fill in** (first week of December). Suggested schedule from No
 - [ ] Exclude Ring transpose and Ring bit-reverse from the evaluation set, since they
       deadlock at their saturation point in long runs? MAE 0.082 on 25 cells vs. 0.078
       on 27; the conclusions are the same either way. (Phase 1 note 2.)
+      **Phase 3 update:** with `--dateline` those cells have measurable saturation
+      (0.150 / 0.175 at 4 VCs ≈ predicted 0.167). Prefer reporting with-dateline
+      numbers over dropping the cells.
 - [ ] For the wire-length experiment (2.3): model per-link capacity
       min(1, VCs / (2L + 2)), or give the network enough VCs (e.g. 16) to hide it?
       Recommended: model it, and use 16 VCs as a check. (Phase 1 note 7.)
@@ -1368,16 +1596,15 @@ Paths relative to `gem5/`.
   minimum link weight, random among ties. 1 = XY (mesh only). 2 = custom stub (panics).
   Our Mesh and Torus get XY behavior from weights (X = 1, Y = 2).
   `src/mem/ruby/network/garnet/RoutingUnit.cc`.
-- **VC allocation (where dateline classes would go).**
-  - `OutputUnit::has_free_vc(int vnet)` and `OutputUnit::select_free_vc(int vnet)` in
-    `src/mem/ruby/network/garnet/OutputUnit.cc` (lines ~98-124) scan
-    `vnet * m_vc_per_vnet ... + m_vc_per_vnet` and take the first idle VC. There are no
-    classes.
-  - Called from `SwitchAllocator::send_allowed` (starts ~line 284; calls
-    `has_free_vc` ~line 300) and `SwitchAllocator::vc_allocate` (~line 342) in
-    `SwitchAllocator.cc`.
-  - Injection VC chosen in `NetworkInterface::calculateVC(int vnet)`
-    (`NetworkInterface.cc` ~line 469).
+- **VC allocation / dateline (implemented in `patches/gem5-dateline.patch`).**
+  - Unpatched: `OutputUnit::has_free_vc` / `select_free_vc` scan the whole vnet;
+    no classes. Called from `SwitchAllocator::send_allowed` and `vc_allocate`.
+  - Patched: `GarnetIntLink` carries `vc_class_dim` and `dateline`;
+    `OutputUnit::next_vc_class` picks class 0 or 1; `has_free_vc` / `select_free_vc`
+    search only that half. Class lives in `RouteInfo` on the head flit.
+  - Injection (`NetworkInterface::calculateVC`) is **not** restricted: escape-path
+    theory only needs router-to-router channels in the CDG, and leaving the NI free
+    keeps Θ_NI = VCs / 5. Odd `--vcs-per-vnet` with dateline is a fatal error.
 - **Deadlock detection.** `NetworkInterface.cc` ~line 485 panics if a VC stays busy for
   more than `--garnet-deadlock-threshold` cycles (default 50,000). Our 20k-cycle runs
   never reach it, so we detect deadlock by throughput collapse instead.

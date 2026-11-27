@@ -3,8 +3,8 @@
 Each run is one (topology, traffic pattern, injection rate, seed) point. Our
 custom topologies in topologies/ are symlinked into gem5/configs/topologies
 first. Runs use scripts/garnet_synth.py, which matches gem5's
-garnet_synth_traffic.py exactly unless --seeds, --warmup-cycles, or
---window-cycles are given.
+garnet_synth_traffic.py exactly unless --seeds, --warmup-cycles,
+--window-cycles, or --dateline are given.
 
 Usage:
     python scripts/sweep.py --num-cpus 16 --out results/prelim_fine.csv
@@ -30,6 +30,7 @@ RUN_DIR = ROOT / "results" / "runs"
 
 TOPOLOGIES = ["Mesh_XY", "Torus", "Ring", "Tree"]
 GRID_TOPOLOGIES = {"Mesh_XY", "Torus", "TorusUnfolded", "TorusFolded"}
+DATELINE_TOPOLOGIES = {"Ring", "Torus", "TorusUnfolded", "TorusFolded"}
 TICKS_PER_CYCLE = 1000  # 1 ps ticks, 1 GHz clocks
 PATTERNS = [
     "uniform_random",
@@ -113,13 +114,15 @@ def run_tag(topology, pattern, rate, seed, args):
         tag += f"_w{args.warmup_cycles}"
     if args.window_cycles:
         tag += f"_win{args.window_cycles}"
+    if args.dateline:
+        tag += "_dl"
     if seed is not None:
         tag += f"_s{seed}"
     return tag
 
 
 def run_one(topology, pattern, rate, seed, args):
-    outdir = RUN_DIR / run_tag(topology, pattern, rate, seed, args)
+    outdir = ROOT / args.run_dir / run_tag(topology, pattern, rate, seed, args)
     total_cycles = args.warmup_cycles + args.sim_cycles
     cmd = [str(GEM5_BIN), "-q", f"--outdir={outdir}"]
     if not args.dump_config:
@@ -148,6 +151,8 @@ def run_one(topology, pattern, rate, seed, args):
         cmd.append(f"--warmup-ticks={args.warmup_cycles * TICKS_PER_CYCLE}")
     if args.window_cycles:
         cmd.append(f"--window-ticks={args.window_cycles * TICKS_PER_CYCLE}")
+    if args.dateline:
+        cmd.append("--dateline")
 
     row = {"topology": topology, "pattern": pattern, "rate": rate}
     try:
@@ -178,6 +183,7 @@ def run_one(topology, pattern, rate, seed, args):
         "sim_cycles": args.sim_cycles,
         "warmup_cycles": args.warmup_cycles,
         "seed": seed,
+        "dateline": args.dateline,
         "injection_accepted": (per_core_cycle(row["packets_injected"], row["sim_ticks"])
                                if measured else None),
         # Garnet panics when an NI finds no free VC for garnet_deadlock_threshold
@@ -207,6 +213,8 @@ def main():
     p.add_argument("--seeds", nargs="+", type=int, default=[None],
                    help="random seeds; default: gem5's built-in seeds")
     p.add_argument("--vcs", type=int, default=DEFAULT_VCS)
+    p.add_argument("--dateline", action="store_true",
+                   help="dateline VC classes on Ring/Torus (patched gem5, even --vcs)")
     p.add_argument("--timeout", type=int, default=600, help="seconds per run")
     p.add_argument("--jobs", type=int, default=os.cpu_count())
     p.add_argument("--topologies", nargs="+", default=TOPOLOGIES)
@@ -214,6 +222,8 @@ def main():
     p.add_argument("--rates", nargs="+", type=float, default=RATES)
     p.add_argument("--out", default="results/prelim_fine.csv")
     p.add_argument("--force", action="store_true", help="overwrite --out if it exists")
+    p.add_argument("--run-dir", default=str(RUN_DIR.relative_to(ROOT)),
+                   help="parent directory of the per-run gem5 output directories")
     p.add_argument("--dump-config", action="store_true",
                    help="keep gem5's config.ini/config.json in each run dir (~2 MB)")
     args = p.parse_args()
@@ -223,6 +233,8 @@ def main():
         sys.exit(f"{out} exists; pass --force to overwrite or choose another --out")
     if args.window_cycles and args.sim_cycles % args.window_cycles:
         sys.exit("--sim-cycles must be a multiple of --window-cycles")
+    if args.dateline and (args.vcs % 2 or set(args.topologies) - DATELINE_TOPOLOGIES):
+        sys.exit("--dateline needs an even --vcs and only Ring/Torus topologies")
     if not GEM5_BIN.exists():
         sys.exit(f"missing {GEM5_BIN}; build gem5 first")
     link_topologies()

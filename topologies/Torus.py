@@ -6,7 +6,9 @@ from m5.params import *
 # 2D torus: Mesh_XY plus wraparound links in every row and column.
 # Router i hosts cache i and directory i. X links have weight 1 and Y links
 # weight 2 (same convention as Mesh_XY), so table routing resolves X first.
-# No dateline VCs: the wraparound rings can deadlock near saturation.
+# By default there are no dateline VCs: the wraparound rings can deadlock
+# near saturation. With --dateline (patched gem5), each row's and column's
+# wraparound links are its dateline; X links are dimension 0, Y links 1.
 # Every link takes --link-latency cycles; TorusUnfolded and TorusFolded
 # override int_latency() to model physical wire lengths.
 
@@ -53,10 +55,14 @@ class Torus(SimpleTopology):
         def rid(row, col):
             return (row % num_rows) * num_cols + (col % num_cols)
 
+        dateline = getattr(options, "dateline", False)
         int_links = []
 
-        def add(src, dst, out_dir, in_dir, weight, span):
+        def add(src, dst, out_dir, in_dir, weight, span, dim, wrap):
             nonlocal link_count
+            classes = (
+                {"vc_class_dim": dim, "dateline": wrap} if dateline else {}
+            )
             int_links.append(
                 IntLink(
                     link_id=link_count,
@@ -66,6 +72,7 @@ class Torus(SimpleTopology):
                     dst_inport=in_dir,
                     latency=self.int_latency(options, span),
                     weight=weight,
+                    **classes,
                 )
             )
             link_count += 1
@@ -73,14 +80,16 @@ class Torus(SimpleTopology):
         for row in range(num_rows):
             for col in range(num_cols):
                 here, east = rid(row, col), rid(row, col + 1)
-                span = num_cols - 1 if col == num_cols - 1 else 1
-                add(here, east, "East", "West", 1, span)
-                add(east, here, "West", "East", 1, span)
+                wrap = col == num_cols - 1
+                span = num_cols - 1 if wrap else 1
+                add(here, east, "East", "West", 1, span, 0, wrap)
+                add(east, here, "West", "East", 1, span, 0, wrap)
         for row in range(num_rows):
             for col in range(num_cols):
                 here, north = rid(row, col), rid(row + 1, col)
-                span = num_rows - 1 if row == num_rows - 1 else 1
-                add(here, north, "North", "South", 2, span)
-                add(north, here, "South", "North", 2, span)
+                wrap = row == num_rows - 1
+                span = num_rows - 1 if wrap else 1
+                add(here, north, "North", "South", 2, span, 1, wrap)
+                add(north, here, "South", "North", 2, span, 1, wrap)
 
         network.int_links = int_links

@@ -419,3 +419,144 @@ def hop_latency(topology, pattern, k, overhead, router_latency=1):
     """Hop count only: every hop costs a router plus a 1-cycle link."""
     adj, endpoints = build(topology, k)
     return overhead + (router_latency + 1) * avg_hops(traffic(pattern, k), adj, endpoints)
+
+
+# --------------------------------------------------- channel dependencies
+# Dally & Seitz (1987): routing is deadlock-free if its channel dependency
+# graph (CDG) is acyclic. Nodes are directed router-to-router links, plus a VC
+# class when datelines are on; a -> b if some routed packet can hold a while
+# requesting b. Injection and ejection channels cannot be on a cycle.
+
+def garnet_paths(topology, k, s, d):
+    """Every router path Garnet's routing can give a packet from core s to d."""
+    topology = base_topology(topology)
+    if topology in ("Mesh_XY", "Torus"):
+        return dimension_order_paths(s, d, k, wrap=topology == "Torus")
+    adj, endpoints = build(topology, k)
+    a, b = endpoints[s], endpoints[d]
+    to_b = bfs(adj, b)[0]
+    paths, stack = [], [[a]]
+    while stack:
+        p = stack.pop()
+        if p[-1] == b:
+            paths.append(p)
+            continue
+        stack.extend(p + [v] for v in adj[p[-1]] if to_b[v] == to_b[p[-1]] - 1)
+    return paths
+
+
+def link_dimension(topology, k, a, b):
+    """Ring dimension of link a -> b (0: the ring or X, 1: Y); None if not a ring."""
+    topology = base_topology(topology)
+    if topology == "Ring":
+        return 0
+    if topology == "Torus":
+        return 0 if coords(a, k)[1] == coords(b, k)[1] else 1
+    return None
+
+
+def is_dateline(topology, k, a, b):
+    """Wraparound links: Ring 0 <-> N-1, Torus column 0 <-> k-1 and row 0 <-> k-1.
+
+    Must match the links topologies/Ring.py and Torus.py mark with dateline=True.
+    """
+    topology = base_topology(topology)
+    if topology == "Ring":
+        return {a, b} == {0, k * k - 1}
+    if topology == "Torus":
+        (ax, ay), (bx, by) = coords(a, k), coords(b, k)
+        return {ax, bx} == {0, k - 1} if ay == by else {ay, by} == {0, k - 1}
+    return False
+
+
+def channels(topology, k, path, dateline=False):
+    """Channels a packet holds along a router path: (a, b) or (a, b, VC class).
+
+    Dateline rule (same as the Garnet patch, OutputUnit::next_vc_class): class 1
+    on and after a dateline link while the packet stays in that dimension,
+    class 0 otherwise (and again after turning into a new dimension).
+    """
+    out, cls, dim = [], 0, None
+    for a, b in zip(path, path[1:]):
+        if not dateline:
+            out.append((a, b))
+            continue
+        d = link_dimension(topology, k, a, b)
+        cls = 1 if is_dateline(topology, k, a, b) else (cls if d == dim else 0)
+        dim = d
+        out.append((a, b, cls))
+    return out
+
+
+def channel_dependency_graph(topology, pattern, k, dateline=False):
+    """{channel: set(next channels)} for the flows of one traffic pattern.
+
+    uniform_random uses every source-destination pair, so its CDG is the
+    CDG of the routing function itself.
+    """
+    cdg = defaultdict(set)
+    for (s, d), w in traffic(pattern, k).items():
+        if s == d or w == 0:
+            continue
+        for p in garnet_paths(topology, k, s, d):
+            ch = channels(topology, k, p, dateline)
+            for c in ch:
+                cdg[c]
+            for x, y in zip(ch, ch[1:]):
+                cdg[x].add(y)
+    return dict(cdg)
+
+
+def find_cycle(graph):
+    """One directed cycle as a list of nodes, or None if the graph is acyclic."""
+    state = {}  # 1: on the DFS stack, 2: finished
+    for root in graph:
+        if root in state:
+            continue
+        state[root] = 1
+        stack = [(root, iter(graph[root]))]
+        while stack:
+            u, it = stack[-1]
+            for v in it:
+                if state.get(v) == 1:
+                    nodes = [n for n, _ in stack]
+                    return nodes[nodes.index(v):]
+                if v not in state:
+                    state[v] = 1
+                    stack.append((v, iter(graph.get(v, ()))))
+                    break
+            else:
+                state[u] = 2
+                stack.pop()
+    return None
+
+
+def class_link_loads(topology, pattern, k):
+    """Link loads split by dateline VC class: {(a, b, class): flits/cycle}."""
+    load = defaultdict(float)
+    for (s, d), w in traffic(pattern, k).items():
+        if s == d or w == 0:
+            continue
+        paths = garnet_paths(topology, k, s, d)
+        for p in paths:
+            for ch in channels(topology, k, p, dateline=True):
+                load[ch] += w / len(paths)
+    return load
+
+
+def dateline_saturation(topology, pattern, k, vcs):
+    """capacity_saturation with dateline VC classes on every ring link.
+
+    Each class has vcs // 2 VCs, so it sustains link_capacity(L, vcs // 2);
+    the link as a whole still sustains link_capacity(L, vcs). Injection and
+    ejection VCs are not split, so Theta_NI is unchanged.
+    """
+    per_class = class_link_loads(topology, pattern, k)
+    total = defaultdict(float)
+    for (a, b, _), g in per_class.items():
+        total[(a, b)] += g
+    limits = [link_capacity(link_latency(topology, k, a, b), vcs // 2) / g
+              for (a, b, _), g in per_class.items() if g > 0]
+    limits += [link_capacity(link_latency(topology, k, a, b), vcs) / g
+               for (a, b), g in total.items() if g > 0]
+    return min([injection_ceiling(vcs)] + limits)
