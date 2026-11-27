@@ -1,0 +1,750 @@
+# Milestone 2: Plan to Finish the Project
+
+Working plan for the final report and presentation (first week of December 2026).
+This is the shared reference for both of us: what the TA asked for, what the
+existing data already shows, what is wrong in the current write-ups, what to do
+next (in phases, with concrete steps), and the related work we should cite.
+
+Written Nov 26, 2026, after a full pass over the repository, the gem5 source,
+the Milestone 1 report/slides, and the literature. Numbers below come from
+`results/prelim_fine.csv` and `results/saturation_summary.csv` (the Milestone 1
+sweep: 4 topologies x 8 patterns x 32 rates = 1,024 runs, 16 cores, 1-flit
+packets, 4 VCs, 20,000 cycles).
+
+Status legend for checklists: `[ ]` not started, `[~]` in progress, `[x]` done.
+Priority tags: **MUST** (needed for a defensible final), **SHOULD** (clearly
+strengthens it), **NICE** (only if time allows).
+
+---
+
+## Contents
+
+1. [TL;DR](#1-tldr)
+2. [TA feedback and how we answer each point](#2-ta-feedback-and-how-we-answer-each-point)
+3. [Headline result: our model vs. graph-only baselines](#3-headline-result-our-model-vs-graph-only-baselines)
+4. [Corrections to what we have already written](#4-corrections-to-what-we-have-already-written)
+5. [What the existing data already tells us](#5-what-the-existing-data-already-tells-us)
+6. [Repository audit](#6-repository-audit)
+7. [Phased plan](#7-phased-plan)
+8. [Related work: what to cite and how we differ](#8-related-work-what-to-cite-and-how-we-differ)
+9. [Proposed research questions for the final](#9-proposed-research-questions-for-the-final)
+10. [Final report and slide outline](#10-final-report-and-slide-outline)
+11. [Timeline](#11-timeline)
+12. [Open decisions](#12-open-decisions)
+13. [gem5 / Garnet reference notes](#13-gem5--garnet-reference-notes)
+
+---
+
+## 1. TL;DR
+
+- The TA's main criticism is that we cite no prior work on graph-theoretic
+  analysis or prediction of Network-on-Chip performance, which is our core claim.
+  There is plenty, and it gives us a sharp way to show what is new: published
+  graph metrics (betweenness, average path length, bisection) assume traffic
+  spreads over **all** shortest paths or is routed optimally. On-chip routers
+  use **one deterministic path** (for example, XY routing). Our model computes
+  link load under the routing the hardware actually uses.
+- On our existing 16-core gem5 data this matters a lot. Mean absolute error of
+  the predicted saturation rate (27 cells, same set as Table II of the
+  Milestone 1 report, Ring uniform-random deadlock excluded):
+  - average-path-length bound (Singla et al.): **0.354**
+  - bisection bound: **0.241**
+  - betweenness (even split over all shortest paths): **0.172**
+  - **ours, routing-aware busiest link: 0.077**
+  - ours, capped at the 0.8 injection ceiling: 0.025 (needs Phase 1 to justify the cap)
+- RQ1 (latency = 2.01 x hops + 4.98, R^2 = 1.000) is a calibration check, as the
+  TA says. We keep it as a sanity check and add a real latency finding:
+  **wire-length-aware link latency** (long wrap-around and tree links cost more
+  cycles), where hop count alone can rank topologies wrongly.
+- The Torus deadlock mentioned in the Milestone 1 conclusion is **not** in our
+  data (Torus uniform plateaus at 0.733 throughput, no collapse). Remove the
+  claim or test it properly (Phase 3).
+- Deadlock is the clearest case where the topology graph is blind. A different
+  graph, the **channel dependency graph**, predicts it (Dally & Seitz 1987).
+  That is a cheap, network-science-flavored addition.
+- Compute is not a bottleneck: the whole 1,056-run sweep takes ~20 minutes
+  serially (1 to 2 s per run).
+
+---
+
+## 2. TA feedback and how we answer each point
+
+TA feedback on the Milestone 1 report and presentation (verbatim):
+
+> Only two prior studies are discussed (Bakhoda, Pande). The other references
+> are tools or textbooks. There is no prior work on graph-theoretic analysis or
+> prediction of NoC performance, which is this project's core claim.
+>
+> Prelim results: Strong figures and table, clear links to RQ1/RQ2, and good
+> analysis of where the graph model fails. Clear next steps and roles.
+> -1: The RQ1 fit (R^2 = 1.000) is expected by construction (identical 1-cycle
+> routers and links), so it is more a sanity check than a finding. The
+> conclusion mentions a Torus deadlock that the results do not report.
+
+| TA point | Our response | Where in this plan |
+|---|---|---|
+| No graph-theoretic / prediction prior work | New Related Work section with 4 groups (graph and network-science topology metrics, analytical NoC models, ML/GNN prediction, theory we build on), plus a quantitative head-to-head against the graph-only metrics on our own gem5 data | Sections 3 and 8; Phase 2 |
+| RQ1 R^2 = 1 is by construction | Reframe as calibration. Add a non-trivial latency experiment: per-link latency proportional to physical wire length, predicted with weighted shortest paths | Phase 2, task 2.3 |
+| Torus deadlock not shown in results | Remove the claim now. Then test deadlock properly (long runs, fewer VCs) and add the channel-dependency-graph analysis that predicts which topologies can deadlock | Section 4; Phase 3 |
+| (Positive) failure analysis is good | Keep it and make it the RQ3 backbone: endpoint injection limit, router contention, deadlock | Sections 5 and 9 |
+
+---
+
+## 3. Headline result: our model vs. graph-only baselines
+
+### 3.1 What each predictor is
+
+All predict the saturation injection rate (flits per node per cycle, capped at 1).
+"Load" on a link = expected flits per cycle on that directed link when every node
+injects at rate 1.
+
+| Predictor | What it assumes | Formula |
+|---|---|---|
+| Average-path-length bound (Singla et al., NSDI 2014) | Ideal fluid routing; only total capacity and mean distance matter | total directed link capacity / (N x average hops) |
+| Bisection bound | Traffic only limited by the narrowest cut | cut capacity per direction / traffic crossing that cut per direction (tightest of the standard cuts) |
+| Betweenness / even split | Each flow splits evenly over **all** shortest paths (what edge betweenness, and traffic-weighted betweenness in Maqsood et al. 2017, assume) | 1 / max link load |
+| **Ours: routing-aware busiest link** | Each flow follows the routing function Garnet actually uses: XY on Mesh and Torus (ties on Torus split 50/50, matching Garnet's random tie break), shortest path on Ring (ties split) and Tree (unique) | 1 / max link load |
+| Ours + endpoint cap | Same, but also limited by the per-node injection ceiling of 0.8 seen identically on every topology | min(ours, 0.8) |
+
+Reproduce with (standard library only, no venv needed):
+
+```bash
+python3 analysis/baseline_comparison.py            # reads results/saturation_summary.csv
+```
+
+### 3.2 Summary
+
+27 cells = 4 topologies x 7 pattern columns of Table II (tornado is identical to
+neighbor at 4x4, so it is merged as in the report), minus the Ring uniform-random
+deadlock. This is the set that reproduces the report's "about 0.08".
+
+| Predictor | MAE (27 cells) | Mean rel. error vs. sim (27) | MAE (31 cells, tornado kept) | Mean rel. error (31) |
+|---|---|---|---|---|
+| Average-path-length bound | 0.354 | 104.0% | 0.334 | 93.8% |
+| Bisection bound | 0.241 | 53.0% | 0.235 | 49.4% |
+| Betweenness / even split | 0.172 | 33.3% | 0.176 | 32.2% |
+| **Ours (routing-aware)** | **0.077** | **12.4%** | 0.092 | 14.1% |
+| Ours + 0.8 cap | 0.025 | 5.6% | 0.022 | 4.9% |
+
+Relative error here is |pred - sim| / sim. The Milestone 1 report's "~10%" divides
+by the prediction instead; both are fine as long as we say which one we use.
+
+### 3.3 Full per-cell table
+
+`sim` = simulated saturation from gem5. All other columns are predictions.
+
+| Topology | Pattern | sim | path-length | bisection | betweenness | **ours** | ours + cap |
+|---|---|---|---|---|---|---|---|
+| Mesh | bit_complement | 0.500 | 0.750 | 0.500 | 0.323 | **0.500** | 0.500 |
+| Mesh | bit_reverse | 0.350 | 1.000 | 1.000 | 0.870 | **0.333** | 0.333 |
+| Mesh | bit_rotation | 0.500 | 1.000 | 1.000 | 0.750 | **0.500** | 0.500 |
+| Mesh | neighbor | 0.800 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Mesh | shuffle | 0.500 | 1.000 | 1.000 | 0.750 | **0.500** | 0.500 |
+| Mesh | tornado | 0.800 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Mesh | transpose | 0.350 | 1.000 | 1.000 | 0.769 | **0.333** | 0.333 |
+| Mesh | uniform_random | 0.625 | 1.000 | 1.000 | 0.821 | **1.000** | 0.800 |
+| Ring | bit_complement | 0.250 | 0.500 | 0.250 | 0.250 | **0.250** | 0.250 |
+| Ring | bit_reverse | 0.300 | 0.533 | 0.500 | 0.333 | **0.333** | 0.333 |
+| Ring | bit_rotation | 0.250 | 0.571 | 0.500 | 0.250 | **0.250** | 0.250 |
+| Ring | neighbor | 0.800 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Ring | shuffle | 0.250 | 0.571 | 0.500 | 0.250 | **0.250** | 0.250 |
+| Ring | tornado | 0.800 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Ring | transpose | 0.300 | 0.571 | 0.500 | 0.333 | **0.333** | 0.333 |
+| Ring | uniform_random (deadlock) | 0.275 | 0.500 | 0.500 | 0.500 | **0.500** | 0.500 |
+| Torus | bit_complement | 0.800 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Torus | bit_reverse | 0.550 | 1.000 | 1.000 | 1.000 | **0.667** | 0.667 |
+| Torus | bit_rotation | 0.625 | 1.000 | 1.000 | 0.923 | **0.667** | 0.667 |
+| Torus | neighbor | 0.800 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Torus | shuffle | 0.650 | 1.000 | 1.000 | 0.923 | **0.667** | 0.667 |
+| Torus | tornado | 0.800 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Torus | transpose | 0.600 | 1.000 | 1.000 | 1.000 | **0.667** | 0.667 |
+| Torus | uniform_random | 0.750 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Tree | bit_complement | 0.125 | 0.469 | 0.125 | 0.125 | **0.125** | 0.125 |
+| Tree | bit_reverse | 0.225 | 0.682 | 0.250 | 0.250 | **0.250** | 0.250 |
+| Tree | bit_rotation | 0.225 | 0.625 | 0.250 | 0.250 | **0.250** | 0.250 |
+| Tree | neighbor | 0.800 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Tree | shuffle | 0.250 | 0.625 | 0.250 | 0.250 | **0.250** | 0.250 |
+| Tree | tornado | 0.800 | 1.000 | 1.000 | 1.000 | **1.000** | 0.800 |
+| Tree | transpose | 0.225 | 0.682 | 0.250 | 0.250 | **0.250** | 0.250 |
+| Tree | uniform_random | 0.225 | 0.612 | 0.250 | 0.250 | **0.250** | 0.250 |
+
+### 3.4 How to read it (talking points)
+
+- **Where routing matters, betweenness is badly wrong.** Mesh transpose: betweenness
+  says 0.769, ours says 0.333, gem5 says 0.350 (betweenness is 2.2x too optimistic).
+  Mesh bit-reverse: 0.870 vs. 0.333 vs. 0.350 (2.5x). XY routing forces all
+  transpose traffic through the same corner links; "spread over all shortest
+  paths" hides that.
+- **Betweenness can also be too pessimistic.** Mesh bit-complement: betweenness says
+  0.323, ours and gem5 both say 0.500. Even splitting overloads the center links,
+  which XY routing does not do.
+- **Ring and Tree: betweenness = ours.** With unique shortest paths (Tree) or
+  symmetric ties (Ring), routing has no freedom, so both models coincide. That is
+  a useful control: the difference only appears when routing has choices.
+- **Bisection and path length are upper bounds, not predictors.** They are tight
+  only when the bottleneck is the bisection itself (Tree, Ring bit-complement,
+  Mesh bit-complement).
+- **What is left after our model** (|error| > 0.05 after the cap):
+  - Mesh uniform: 0.80 (capped) vs. 0.625 sim, and Torus uniform 0.80 vs. 0.75:
+    router contention (allocation and head-of-line blocking). Towles & Dally:
+    "Practical systems can typically reach 60-75% of this bound."
+  - Torus bit-reverse 0.667 vs. 0.55, Torus transpose 0.667 vs. 0.60: needs a
+    look. Likely contention at the tie-split links (Garnet breaks ties randomly
+    per packet, not exactly 50/50 per cycle). Per-link counters (task 1.5)
+    would settle it.
+  - Ring uniform: deadlock (Phase 3).
+  - Tree: sim is consistently 0.225 vs. 0.25 predicted (one sweep step below). This
+    is consistent with the "3 x T0" saturation rule triggering slightly before the
+    hard limit. Report it as within one rate step.
+- **Caveat on the "ours + cap" row.** 0.8 is both the observed injection ceiling and
+  the end of our sweep (Section 5.3). Until we extend the sweep to 1.0 and explain
+  the ceiling (task 1.1), present the capped number as provisional.
+
+---
+
+## 4. Corrections to what we have already written
+
+Fix these before anything else (Phase 0). They are factual.
+
+1. **Hop sanity check: "within about 7%" is wrong; it is within ~1%.**
+   `Milestone_1.tex` line 238 currently says "They match in rank order and stay
+   within about 7%". Garnet's uniform-random traffic can pick the source as its own
+   destination (0 hops). Counting that (graph average x 15/16), graph vs. gem5:
+   Mesh 2.500 vs. 2.494 (0.24%), Torus 2.000 vs. 1.997 (0.15%), Tree 6.125 vs. 6.105
+   (0.33%), Ring 4.000 vs. 3.960 (1.01%). Suggested text:
+   > They agree to within 1% once we account for uniform-random packets that are
+   > addressed to their own source (0 hops), so the simulated wiring matches the graph.
+   (Earlier advice in chat to change this to 7% was a mistake.)
+2. **Torus deadlock claim (conclusion, line 345).** "resolve the Ring (and Torus)
+   deadlock": our data shows no Torus deadlock. Drop "(and Torus)" or replace with
+   Phase 3 results.
+3. **Stale 5% / 5.3% numbers.** `README.md` ("~5%") and
+   `Documentation/Project_Documentation.md` ("~5% mean error" in the RQ table and
+   "Mean absolute error ≈ 5.3%" in the results section). The current, verified
+   statement is MAE ≈ 0.08 (≈10% relative to the prediction), 27 cells, Ring deadlock
+   excluded. The old 5.3% was a different subset (only predictions below 0.8, n=20).
+4. **Milestone 1 slide 5, average-hops row** reads "2.67 4.27 8.53 2.13". These are
+   averages that exclude self-traffic, and the Tree value is a typo: it should be
+   6.53 (6.125 x 16/15). If the slides are reused, either use the self-inclusive
+   values (Mesh 2.50, Ring 4.00, Tree 6.13, Torus 2.00) or fix the Tree number.
+5. **"Torus handles about 1.6x more load" for bit-complement (line 316-317).** Torus
+   bit-complement sim = 0.80, but that is the injection ceiling, not a Torus limit
+   (prediction is 1.0). Say "at least 1.6x".
+6. **Abstract is in future tense** ("We will generate... We will look into...").
+   For the final, rewrite in past tense with results.
+7. **RQ3 still says "(Method TBD)"** (line 160). Section 9 proposes a concrete method.
+8. **Deadlock bullet wording** (line 329): "This behavior suggests a deadlock
+   behavior" reads awkwardly. Suggest: "Throughput collapses from 0.25 to 0.005
+   flits/node/cycle, consistent with deadlock: packets travelling both ways around
+   the ring hold buffers the other direction needs."
+9. **Conclusion contains the Steve / Kushal role split.** Fine for Milestone 1; for the
+   final report replace with a short contributions note only if the rubric asks for it.
+
+---
+
+## 5. What the existing data already tells us
+
+All numbers from `results/prelim_fine.csv`.
+
+### 5.1 Torus does not deadlock in our runs
+
+| Rate | Throughput | Avg latency |
+|---|---|---|
+| 0.700 | 0.699 | 14.24 |
+| 0.725 | 0.724 | 25.97 |
+| 0.750 | 0.733 | 231.02 |
+| 0.775 | 0.733 | 537.88 |
+| 0.800 | 0.733 | 837.30 |
+
+Throughput plateaus at 0.733 and stays there. That is normal saturation, not
+deadlock. Caveat: runs are 20,000 cycles, and Garnet's built-in deadlock panic only
+fires after a VC is stuck for 50,000 cycles (`--garnet-deadlock-threshold`), so a
+slow-forming deadlock could be missed. Phase 3 tests this with longer runs.
+
+### 5.2 Ring uniform-random collapses (deadlock signature)
+
+| Rate | Throughput | Avg latency (of delivered packets) |
+|---|---|---|
+| 0.250 | 0.250 | 14.61 |
+| 0.275 | 0.005 | 18.12 |
+| 0.300 | 0.004 | 21.09 |
+| 0.400 | 0.001 | 18.48 |
+| 0.800 | 0.000 | 17.32 |
+
+Throughput drops by 50x in one step and keeps falling. Latency of the few delivered
+packets stays low because only early packets get through. Our deadlock rule
+(throughput < 0.1 x rate) flags this at 0.275.
+
+### 5.3 The 0.8 ceiling is at the injection side, not in the network
+
+Every topology hits 0.80 on neighbor traffic (and Torus on bit-complement). At that
+point, the **network latency is flat** and the **source queueing latency jumps to
+the same value on every topology**:
+
+| Topology / pattern | Rate | Network latency | Queueing latency |
+|---|---|---|---|
+| Mesh / neighbor | 0.775 → 0.800 | 6.00 → 6.00 | 5.77 → 44.09 |
+| Ring / neighbor | 0.775 → 0.800 | 6.00 → 6.00 | 5.77 → 44.09 |
+| Torus / neighbor | 0.775 → 0.800 | 5.00 → 5.00 | 5.77 → 44.09 |
+| Tree / neighbor | 0.775 → 0.800 | 9.00 → 9.00 | 5.77 → 44.08 |
+| Torus / bit_complement | 0.775 → 0.800 | 7.00 → 7.00 | 5.77 → 44.09 |
+
+Identical queueing across different topologies means the limit is the same piece of
+hardware on every topology: the network interface (NI) and its link into the first
+router. **Hypothesis to test (task 1.1):** the NI must grab a free VC at the router
+input for each packet. A VC is held until its credit comes back, so the maximum
+injection rate is about (number of VCs) / (VC turnaround cycles). With 4 VCs and a
+~5-cycle turnaround, that gives ~0.8. If true, 2 VCs should cap near 0.4 and 8 VCs
+should push the cap to 1.0 (or to the next limit). Either outcome is a clean result.
+
+Also note: our sweep stops at 0.8, so cells with prediction 1.0 are **censored**. We
+do not know whether they would saturate at 0.8, 0.85, or 1.0.
+
+### 5.4 Router contention gap (Mesh and Torus uniform)
+
+Mesh uniform: throughput 0.598 at 0.600, 0.617 at 0.625, then plateaus at 0.628. Torus
+uniform plateaus at 0.733. Both are below the predicted 1.0 and below the 0.8 ceiling.
+This is the known gap between channel-load bounds and real routers (allocation
+conflicts, head-of-line blocking, finite buffers). Towles & Dally (SPAA 2002):
+"Practical systems can typically reach 60-75% of this bound." Mesh at 0.628/1.0 is
+right in that band. A VC sweep (task 2.4) will show whether more buffering closes it.
+
+### 5.5 Hop counts match the graph (see Section 4, item 1)
+
+Uniform-random hops agree within 1% after accounting for self-addressed packets.
+Zero-load latency follows T0 = 2.01 H + 4.98 with R^2 = 1.000 across all 32 cells.
+
+---
+
+## 6. Repository audit
+
+### 6.1 Code and scripts
+
+- `scripts/sweep.py`
+  - Default rates stop at 0.8 (task 1.1: extend to 1.0; the CLI already accepts
+    `--rates`).
+  - No warm-up: stats include the cold start (task 1.2).
+  - Single random seed: every run uses gem5's default seed (5489, see
+    `gem5/src/base/random.cc`). No variance estimate (task 1.2).
+  - Does not pass `--routing-algorithm`, so Garnet uses table routing (algorithm 0)
+    with our link weights. On Mesh and Torus, X links have weight 1 and Y links
+    weight 2, which produces XY routing. Document this in the report method.
+  - Passes `--inj-vnet=0` (1-flit control packets). Multi-flit (vnet 2, 5-flit data
+    packets) is untested.
+- `analysis/prelim_results.py` (K=4) and `analysis/prelim_channel_load.py` (K=8)
+  duplicate the traffic-pattern and routing code. Merge into one module
+  parameterized by K (task 0.6). `analysis/baseline_comparison.py` (new, stdlib only)
+  is a third copy for now. Fold it in at the same time.
+- `analysis/prelim_results.py` computes the old "5.3%" metric (MAPE over predictions
+  < 0.8, divided by prediction). Update it to print the MAE and relative error we
+  actually report, so the script and the paper agree.
+- `topologies/Ring.py` and `topologies/Torus.py` have no dateline / VC classes
+  (expected; Garnet's VC allocation has no class concept, see Section 13).
+- No per-link statistics are recorded. gem5 only reports network-wide totals
+  (`int_link_utilization`, `avg_link_utilization`), so we cannot yet show **which**
+  link saturates (task 1.5).
+
+### 6.2 Environment and reproducibility
+
+- System `python3` is 3.14 (Homebrew) with no numpy, pandas, networkx, or matplotlib.
+  The README's `pip install ...` fails on a fresh macOS Homebrew Python
+  (externally-managed environment). Add `requirements.txt` and venv instructions
+  (task 0.4).
+- gem5 build works with the `clang++-sdk` wrapper (`export CXX=$(pwd)/clang++-sdk`).
+  Any C++ change (Phases 1 and 3) needs a rebuild:
+  `cd gem5 && scons build/NULL/gem5.opt -j$(sysctl -n hw.ncpu)`.
+- The `gem5` submodule shows as modified (`? gem5`) because `sweep.py` symlinks our
+  topology files into `gem5/configs/topologies/`. Add `ignore = untracked` for the
+  submodule in `.gitmodules`, or copy at runtime into a temp dir (task 0.5).
+
+### 6.3 Repository hygiene
+
+- `.DS_Store` is still tracked (and modified) even though `.gitignore` lists it.
+  Run `git rm --cached .DS_Store` (and any nested ones).
+- `Documentation/Milestone_1.pdf` duplicates
+  `Documentation/Latex_files/Milestone_1/Milestone_1.pdf`. Keep one.
+- `Documentation/Milestone 1 Presentation.pdf` has a space in the name. Rename to
+  `Milestone_1_Presentation.pdf` for consistency.
+- `results/runs/` is ignored (correct). Keep it that way. It was pushed by mistake once
+  and removed.
+
+### 6.4 Documents
+
+- `Documentation/Latex_files/Milestone_1/Milestone_1.tex`: see Section 4 (items 1, 2,
+  5 to 9).
+- `README.md`: "~5%" claim (Section 4, item 3).
+- `Documentation/Project_Documentation.md`: "~5%" and "5.3%" (Section 4, item 3). Add a
+  short "Related work" pointer to Section 8 of this file once it is final.
+- Milestone 1 slides: hop row (Section 4, item 4), "~5% (20 cases)" claim.
+
+---
+
+## 7. Phased plan
+
+Phases are ordered by dependency, but Phases 1 to 4 have two parallel tracks:
+
+- **Simulation track:** gem5 runs, C++ changes, rebuilds.
+- **Analysis and writing track:** Python analysis, figures, report.
+
+Both of us work on everything at the end (Phase 5).
+
+### Phase 0: Correctness and hygiene (half a day)
+
+| # | Task | Priority | Done when |
+|---|---|---|---|
+| 0.1 | Fix `Milestone_1.tex` hop line back to "within 1%" with the self-traffic note (Section 4, item 1) | MUST | Text updated; PDF rebuilt (`tectonic Milestone_1.tex` in `Documentation/Latex_files/Milestone_1/`) |
+| 0.2 | Replace "5%" / "5.3%" in `README.md` and `Project_Documentation.md` with "MAE ≈ 0.08 (≈10%)" | MUST | `rg "5\.3\|~5%" README.md Documentation/` returns nothing stale |
+| 0.3 | Remove "(and Torus)" deadlock claim; "at least 1.6x" for bit-complement | MUST | Lines 316 and 345 fixed |
+| 0.4 | Add `requirements.txt` (`numpy pandas networkx matplotlib scipy`) and README venv steps: `python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`; add `.venv/` to `.gitignore` | MUST | Fresh clone can run `analysis/prelim_results.py` |
+| 0.5 | Untrack `.DS_Store`; delete the duplicate PDF; rename the presentation PDF; set `ignore = untracked` on the gem5 submodule | SHOULD | `git status` clean after a sweep |
+| 0.6 | Create `analysis/noc_model.py` with one copy of: coordinates, traffic matrices (all 8 patterns), topology graphs, routing functions (XY, torus XY with ties, shortest path), link-load computation, all five predictors. Parameterize by K. Make `prelim_results.py`, `prelim_channel_load.py`, `baseline_comparison.py` import it | SHOULD | Scripts produce identical numbers to before |
+| 0.7 | Update `prelim_results.py` to print MAE and relative error the way the report states them | SHOULD | Script output matches the paper |
+
+### Phase 1: Harden the simulation method (1 to 2 days, mostly compute)
+
+| # | Task | Priority | Details |
+|---|---|---|---|
+| 1.1 | **Extend sweep to 1.0 and measure the injection ceiling** | MUST | Rerun all 32 (topology, pattern) cells with `--rates $(seq 0.025 0.025 1.0)`. Separately, run neighbor traffic on Mesh at `--vcs 2`, `4`, `8` to test the VC-turnaround hypothesis (Section 5.3). Add `Θ_NI` (measured ceiling) to the model: prediction = min(Θ*, Θ_NI). Report how many cells were censored before. |
+| 1.2 | **Warm-up and seeds** | MUST | Copy `gem5/configs/example/garnet_synth_traffic.py` into `scripts/garnet_synth_warmup.py`. Before `m5.instantiate()`, call `m5.core.seedRandom(args.seed)` (bound in `gem5/src/python/pybind11/core.cc`, calls `Random::reseedAll`). The tester seeds per-CPU RNGs from `Random::globalSeed + id` in its constructor, so the seed must be set before instantiation. Then `m5.simulate(warmup_ticks)`, `m5.stats.reset()`, `m5.simulate(rest)`. Add `--seed` and `--warmup-cycles` to `sweep.py`. Run 3 to 5 seeds at rates within ±0.1 of each saturation point; report mean ± std of the saturation rate. |
+| 1.3 | **Longer runs near saturation** | SHOULD | 100,000 cycles for rates around each saturation point to confirm the 20k-cycle saturation calls. Cost: ~5x per run, still minutes in parallel. |
+| 1.4 | **Torus deadlock stress test** (feeds Phase 3) | MUST | Torus uniform, rates 0.7 to 1.0, 200,000 cycles, `--vcs 4`, `2`, `1`. Record throughput over time if possible (or compare 50k vs. 200k runs). Outcome: either "no deadlock observed in N runs" or a reproducible collapse. |
+| 1.5 | **Per-link flit counters** | NICE | In `GarnetNetwork::collateStats()` (`gem5/src/mem/ruby/network/garnet/GarnetNetwork.cc`), each link's `getLinkUtilization()` is summed into totals. Add a `statistics::Vector` indexed by link (or print `name()` + count with `inform()` as a quick hack). Map link ids to router pairs via `config.ini` (`int_links*.src_node` / `dst_node`). Lets us show the predicted bottleneck link is the measured busiest one. Needs a gem5 rebuild. |
+
+### Phase 2: Core contribution, answering the TA (about 2 days)
+
+| # | Task | Priority | Details |
+|---|---|---|---|
+| 2.1 | **Baseline comparison as the headline result** | MUST | Section 3 numbers, regenerated after Phase 1 data. Figure: predicted vs. simulated scatter with one panel per predictor (or one plot, colors per predictor), y = x line. Table: MAE / relative error per predictor. Highlight Mesh transpose and bit-reverse. |
+| 2.2 | **Rank correlation of graph metrics with saturation** | MUST | For each metric (average hops, diameter, bisection width, algebraic connectivity λ2, max edge betweenness, path-length bound, routing-aware max load), compute Spearman correlation with simulated saturation across all cells; also "does the metric pick the same best topology per pattern as gem5?" (count of 7 or 8 patterns). This is the quantitative answer to "which structural properties matter". |
+| 2.3 | **RQ1 reframed + wire-length experiment** | MUST | Keep T0 = 2.01H + 4.98 as calibration ("router + link = 2 cycles per hop, ~5 cycles NI overhead"). New experiment: set each IntLink's `latency` proportional to physical length in our topology files. Torus wrap links span 3 tiles in a 4x4 (or use a folded torus where every link spans 2 tiles); Tree links double in length per level going up (H-tree layout); Mesh and Ring links span 1 tile (Ring laid out as a snake, with one long closing link, or folded). Predict T0 with weighted shortest paths (NetworkX `weight=`), compare with gem5. Question it answers: does the Torus's hop advantage survive realistic wires? |
+| 2.4 | **Explain the contention gap** | SHOULD | Mesh and Torus uniform at `--vcs 2, 4, 8` (and maybe `--router-latency 2`). Plot sim / Θ* ratio vs. VCs. Cite Towles & Dally's 60-75%. |
+| 2.5 | **Latency-vs-load prediction** | NICE | Per-link queue model: each link with utilization ρ = γ λ adds a waiting time (M/D/1: ρ / (2(1-ρ))). Sum along the routed path, add T0. Compare curves with gem5 below saturation. Cite Ogras 2010 and Kiasari 2013 as the full versions of this idea. |
+
+### Phase 3: Deadlock (about 2 days, highest engineering risk)
+
+| # | Task | Priority | Details |
+|---|---|---|---|
+| 3.1 | **Channel dependency graph (CDG) analysis** | MUST (cheap) | Nodes = directed links. Edge from link a to link b if some routed path uses a and then b. Build it with NetworkX for each topology + routing function, run `nx.find_cycle` / `nx.simple_cycles`. Expected: Mesh XY acyclic, Tree acyclic, Ring cyclic (both directions), Torus cyclic (within each ring dimension). Dally & Seitz (already cited as `b6`): acyclic CDG ⇒ deadlock-free. Present as "the topology graph cannot see deadlock; the channel dependency graph, derived from topology + routing, can". Figure: CDG of the 16-node ring with the cycle highlighted. |
+| 3.2 | **Report the Torus result honestly** | MUST | From task 1.4: a cyclic CDG means deadlock is *possible*, not that it *happens* at a given load and VC count. If it never collapses, say so; if it does at 1 to 2 VCs, show it. |
+| 3.3 | **Dateline VCs in Garnet** | SHOULD | See Section 13 for the code path. Sketch: split each vnet's VCs into two classes. Packets start in class 0 (restrict `NetworkInterface::calculateVC`), and move to class 1 after crossing the dateline link of the current dimension (Ring: link between routers 15 and 0; Torus: each row's and column's wrap link, reset to class 0 when turning from X to Y). Restrict `OutputUnit::has_free_vc` and `OutputUnit::select_free_vc` to the packet's class. Store the class bit in `RouteInfo`/`flit`. Rebuild, rerun Ring and Torus sweeps. Expected: Ring uniform no longer collapses and saturates near 0.5 (or below, from halved VCs per class). |
+| 3.4 | **Fallback if 3.3 runs long** | MUST (decision by ~Dec 1) | Ship 3.1 + 3.2 and list 3.3 as future work. The CDG analysis already gives a graph-based answer to the deadlock question. |
+
+### Phase 4: Scale and real chips (1 to 2 days)
+
+| # | Task | Priority | Details |
+|---|---|---|---|
+| 4.1 | **64-core subset** | SHOULD | 8x8 Mesh and Torus, 64-node Ring, 64-leaf Tree (127 routers). Patterns: uniform, transpose, bit-complement, tornado, neighbor (tornado ≠ neighbor at 8x8). Re-run the baseline comparison (2.1) at 64 cores. Analytical preview below the table. |
+| 4.2 | **Real-chip case study** | SHOULD | Intel Xeon ring → mesh (Skylake-SP, 2017); Google TPU v4 3D torus with optical reconfiguration (Jouppi et al., ISCA 2023); GPU many-to-few-to-many traffic (Bakhoda et al., MICRO 2010, already cited). Tie each to a result: ring bisection limit, torus wrap links + deadlock avoidance, hotspot traffic and the endpoint limit. |
+| 4.3 | **Many-to-few traffic** | NICE | Garnet's `--single-dest-id` only makes everyone send to one node (trivial 1/N limit). A real many-to-few pattern (k memory-controller nodes) needs a new case in `GarnetSyntheticTraffic.cc`. Same rebuild as 1.5 / 3.3. |
+| 4.4 | **Cost-normalized comparison** | NICE | Saturation per link, per router port, or per unit of wire length (from 2.3). |
+
+**64-core preview (task 4.1).** 8x8 Mesh, analytical only (no gem5 yet), computed by
+importing `analysis/baseline_comparison.py` with K = 8:
+
+| Pattern | XY routing (ours) | Betweenness | Ratio |
+|---|---|---|---|
+| bit_complement | 0.250 | 0.105 | 2.4x (betweenness too pessimistic) |
+| bit_reverse | 0.143 | 0.342 | 2.4x (too optimistic) |
+| transpose | 0.143 | 0.327 | 2.3x (too optimistic) |
+| shuffle | 0.250 | 0.371 | 1.5x |
+| uniform_random | 0.500 | 0.374 | 1.3x |
+| tornado | 0.333 | 0.333 | 1.0x |
+
+The same 2 to 2.5x disagreement we see at 16 cores persists at 64 cores, and now also
+affects uniform random and shuffle, so 64-core gem5 runs would test the RQ2 claim on
+more patterns.
+
+### Phase 5: Final report and presentation (about 2 days, overlaps Phases 2 to 4)
+
+| # | Task | Priority |
+|---|---|---|
+| 5.1 | New Related Work section (Section 8 citations + positioning paragraph) | MUST |
+| 5.2 | Rewrite abstract, RQs (Section 9), method (warm-up, seeds, routing via link weights), results | MUST |
+| 5.3 | Figures: baseline comparison; predicted vs. simulated with endpoint cap; CDG; wire-latency T0; Ring before/after dateline (if 3.3 done); 64-core table | MUST |
+| 5.4 | Limitations: synthetic stationary traffic (Bogdan & Marculescu), 1-flit packets, 16 cores, single router microarchitecture | MUST |
+| 5.5 | Slides (reuse the Milestone 1 figure style); dry run | MUST |
+| 5.6 | Update `README.md` and `Project_Documentation.md` with final numbers | SHOULD |
+
+---
+
+## 8. Related work: what to cite and how we differ
+
+### 8.1 The gap we fill (one sentence)
+
+Graph and network-science analyses of interconnects predict performance from the
+topology alone and assume traffic spreads over all shortest paths (or is routed
+optimally). Analytical NoC models do handle deterministic routing, but through
+detailed queueing models that need router and buffer parameters. We sit between them:
+a parameter-free, routing-aware graph metric, compared head-to-head against the
+standard graph metrics on cycle-accurate simulation, with a map of where any
+graph-only model fails.
+
+Important honesty point: Kiasari et al. (TVLSI 2013) and Ogras et al. (TCAD 2010)
+already model deterministic routing analytically. We should **not** claim to be the
+first routing-aware model. Our claim is narrower: routing awareness is the missing
+ingredient in the network-science metrics (betweenness, path length, cuts), and we
+quantify how much it matters with gem5.
+
+### 8.2 Papers, grouped
+
+**A. Graph and network-science topology metrics (closest to our core claim)**
+
+| Paper | What it does | Its assumption | How we differ / how to use it |
+|---|---|---|---|
+| A. Singla, P. B. Godfrey, A. Kolla, "High Throughput Data Center Topology Design," USENIX NSDI 2014, pp. 29-41 | Theorem 1: throughput ≤ N·r / (⟨D⟩·f), i.e. total capacity over (average shortest-path length x flows). Shows random regular graphs approach the bound | Fluid, splittable, optimally routed flows | Our "path-length bound" baseline. On our data MAE 0.354: it ignores where load concentrates |
+| S. A. Jyothi, A. Singla, P. B. Godfrey, A. Kolla, "Measuring and Understanding Throughput of Network Topologies," SC 2016 (arXiv:1402.2531) | Shows cut-based metrics such as bisection bandwidth "yield incorrect conclusions about throughput performance"; proposes near-worst-case traffic benchmarking | Optimal multicommodity-flow routing | Supports our finding that bisection is a weak predictor (MAE 0.241). We add the routing restriction real NoCs have |
+| T. Maqsood, K. Bilal, S. A. Madani, "Congestion-aware core mapping for Network-on-Chip based systems using betweenness centrality," Future Generation Computer Systems, doi:10.1016/j.future.2016.12.031 (accepted Dec 2016; check final volume/year) | Uses a modified, traffic-weighted edge betweenness to find congested NoC links and guide core mapping | Betweenness counts all shortest paths (even split) | **Closest prior work and our direct foil.** Our "betweenness" baseline is this assumption. Mesh transpose: 0.769 (betweenness) vs. 0.333 (ours) vs. 0.350 (gem5) |
+| U. Y. Ogras, R. Marculescu, "'It's a Small World After All': NoC Performance Optimization via Long-Range Link Insertion," IEEE TVLSI, vol. 14, no. 7, Jul. 2006 | Adds long-range links to a mesh, small-world style, to improve latency and throughput | Network-science view of NoC topology design | Shows network-science ideas are established in NoC design; we focus on prediction, not design |
+| K. Chang, S. Deb, et al., "Performance evaluation and design trade-offs for wireless network-on-chip architectures," ACM JETC, 2012, doi:10.1145/2287696.2287706 (check full author list) | Hierarchical small-world NoCs with mm-wave wireless shortcuts; inspired by "natural complex networks" | Average path length as the main design objective | We show average path length explains zero-load latency only (by construction), not throughput |
+| (Optional) A. Singla, C.-Y. Hong, L. Popa, P. B. Godfrey, "Jellyfish: Networking Data Centers Randomly," NSDI 2012 | Random-graph topologies beat structured ones on throughput | Graph-level reasoning | Background for "graph structure predicts throughput" in data centers |
+
+**B. Analytical NoC performance models (what a full model looks like)**
+
+| Paper | What it does | How we differ |
+|---|---|---|
+| U. Y. Ogras, P. Bogdan, R. Marculescu, "An Analytical Approach for Network-on-Chip Performance Analysis," IEEE TCAD, vol. 29, no. 12, pp. 2001-2013, Dec. 2010 | Router-level queueing model (FCFS buffers) giving latency, throughput and buffer utilization for a given routing and traffic | Needs per-router buffer and service models; ours needs only topology + routing + traffic matrix. We position ours as the zero-parameter first-order screen and report where it fails |
+| A. E. Kiasari, Z. Lu, A. Jantsch, "An Analytical Latency Model for Networks-on-Chip," IEEE TVLSI, vol. 21, no. 1, pp. 113-123, Jan. 2013 | Queueing model for wormhole NoCs; "works for arbitrary network topology with deterministic routing under arbitrary traffic patterns" | Same as above; cite as the natural extension for our latency-under-load task (2.5) |
+| A. E. Kiasari, A. Jantsch, Z. Lu, "Mathematical Formalisms for Performance Evaluation of Networks-on-Chip," ACM Computing Surveys, vol. 45, no. 3, art. 38, Jun. 2013 | Survey of queueing, network calculus, and other formal NoC models | One citation that covers the whole analytical-model landscape |
+| P. Bogdan, R. Marculescu, "Statistical Physics Approaches for Network-on-Chip Traffic Characterization," CODES+ISSS 2009, pp. 461-470 | Real NoC traffic is non-stationary and self-similar; queueing and Markov models miss this | Limitation for us: Garnet synthetic traffic is stationary. Cite in Limitations |
+
+**C. ML and GNN prediction**
+
+| Paper | What it does | How we differ |
+|---|---|---|
+| Z. Qian et al., "A Support Vector Regression (SVR)-Based Latency Model for Network-on-Chip (NoC) Architectures," IEEE TCAD, vol. 35, no. 3, pp. 471-484, 2016 | Learned latency model trained on simulation data | Needs training data per configuration; ours needs none and is interpretable (names the bottleneck link) |
+| G. Malik, N. Kapre, "GraphNoC: Graph Neural Networks for Application-Specific FPGA NoC Performance Prediction," ICFPT 2024 | Encodes NoC + traffic as graphs and trains GNNs to predict routing latency (up to 148x faster benchmarking) | Same trade-off: black box, needs a dataset. Good contrast because it also treats the NoC as a graph |
+
+**D. Theory we build on (some already cited)**
+
+| Paper | Use |
+|---|---|
+| B. Towles, W. J. Dally, "Worst-case Traffic for Oblivious Routing Functions," SPAA 2002 | Channel load under a fixed (oblivious) routing function is linear in the traffic matrix: the basis of our model. Also the "60-75% of this bound" quote |
+| W. J. Dally, C. L. Seitz, "Deadlock-free message routing in multiprocessor interconnection networks," IEEE Trans. Comput., 1987 (already `b6`) | Channel dependency graph; acyclic ⇒ deadlock-free (Phase 3) |
+| W. J. Dally, B. Towles, *Principles and Practices of Interconnection Networks*, 2004 (already `b5`) | Channel load, Θ = 1 / γ_max, dateline VCs |
+| N. Enright Jerger, T. Krishna, L.-S. Peh, *On-Chip Networks*, 2nd ed., 2017 (already `ocn`) | Router microarchitecture; why contention appears |
+
+**E. Real chips (Phase 4)**
+
+- N. P. Jouppi et al., "TPU v4: An Optically Reconfigurable Supercomputer for Machine
+  Learning with Hardware Support for Embeddings," ISCA 2023 (3D torus).
+- Intel Skylake-SP mesh (Hot Chips 2017 / Intel documentation): find a citable source.
+- Bakhoda et al., MICRO 2010 (already `b1`): many-to-few-to-many GPU traffic.
+
+### 8.3 Draft positioning paragraph (LaTeX-ready)
+
+```latex
+Prior graph-theoretic analyses predict interconnect performance from topology
+alone: average path length bounds throughput under ideal routing~\cite{singla14},
+cut metrics such as bisection bandwidth can mislead~\cite{jyothi16}, small-world
+link insertion reduces average distance~\cite{ogras06}, and traffic-weighted edge
+betweenness has been used as a congestion proxy for NoC core mapping~\cite{maqsood}.
+These metrics implicitly assume that traffic spreads over all shortest paths or is
+routed optimally. On-chip routers instead use deterministic routing, so each flow
+follows a single path. Analytical NoC models do capture deterministic routing, but
+through detailed queueing models of routers and buffers~\cite{ogras10,kiasari13};
+learned models~\cite{qian16,graphnoc} need training data. We compute channel load
+under the routing function the hardware actually implements~\cite{towles02}, a
+parameter-free graph quantity, and compare it head-to-head with path length,
+bisection, and betweenness on cycle-accurate gem5/Garnet simulation. On 16 cores it
+lowers saturation-prediction error from 0.17 (betweenness) to 0.08. We also map
+where any topology-graph model fails: endpoint injection limits, router contention,
+and deadlock, which only the channel dependency graph~\cite{b6} exposes.
+```
+
+### 8.4 Draft `\bibitem`s for the new references
+
+Check the fields marked "check" before submitting.
+
+```latex
+\bibitem{singla14}
+A. Singla, P. B. Godfrey, and A. Kolla,
+``High throughput data center topology design,''
+in \textit{Proc. 11th USENIX Symp. Networked Systems Design and Implementation (NSDI)},
+2014, pp. 29--41.
+
+\bibitem{jyothi16}
+S. A. Jyothi, A. Singla, P. B. Godfrey, and A. Kolla,
+``Measuring and understanding throughput of network topologies,''
+in \textit{Proc. Int. Conf. High Performance Computing, Networking, Storage and Analysis (SC)},
+2016. % check pages
+
+\bibitem{maqsood}
+T. Maqsood, K. Bilal, and S. A. Madani,
+``Congestion-aware core mapping for network-on-chip based systems using betweenness centrality,''
+\textit{Future Generation Computer Systems}, % check volume, pages, year
+doi: 10.1016/j.future.2016.12.031.
+
+\bibitem{ogras06}
+U. Y. Ogras and R. Marculescu,
+``\,`It's a small world after all'\,'': NoC performance optimization via long-range link insertion,''
+\textit{IEEE Trans. Very Large Scale Integr. (VLSI) Syst.}, vol. 14, no. 7, Jul. 2006. % check pages
+
+\bibitem{ogras10}
+U. Y. Ogras, P. Bogdan, and R. Marculescu,
+``An analytical approach for network-on-chip performance analysis,''
+\textit{IEEE Trans. Comput.-Aided Design Integr. Circuits Syst.},
+vol. 29, no. 12, pp. 2001--2013, Dec. 2010.
+
+\bibitem{kiasari13}
+A. E. Kiasari, Z. Lu, and A. Jantsch,
+``An analytical latency model for networks-on-chip,''
+\textit{IEEE Trans. Very Large Scale Integr. (VLSI) Syst.},
+vol. 21, no. 1, pp. 113--123, Jan. 2013.
+
+\bibitem{kiasari13survey}
+A. E. Kiasari, A. Jantsch, and Z. Lu,
+``Mathematical formalisms for performance evaluation of networks-on-chip,''
+\textit{ACM Comput. Surv.}, vol. 45, no. 3, Art. 38, Jun. 2013.
+
+\bibitem{bogdan09}
+P. Bogdan and R. Marculescu,
+``Statistical physics approaches for network-on-chip traffic characterization,''
+in \textit{Proc. IEEE/ACM CODES+ISSS}, 2009, pp. 461--470.
+
+\bibitem{qian16}
+Z. Qian, D.-C. Juan, P. Bogdan, C.-Y. Tsui, D. Marculescu, and R. Marculescu,
+``A support vector regression (SVR)-based latency model for network-on-chip (NoC) architectures,''
+\textit{IEEE Trans. Comput.-Aided Design Integr. Circuits Syst.},
+vol. 35, no. 3, pp. 471--484, 2016. % check author list
+
+\bibitem{graphnoc}
+G. Malik and N. Kapre,
+``GraphNoC: Graph neural networks for application-specific FPGA NoC performance prediction,''
+in \textit{Proc. Int. Conf. Field-Programmable Technology (ICFPT)}, 2024.
+
+\bibitem{towles02}
+B. Towles and W. J. Dally,
+``Worst-case traffic for oblivious routing functions,''
+in \textit{Proc. 14th ACM Symp. Parallel Algorithms and Architectures (SPAA)}, 2002.
+
+\bibitem{chang12}
+K. Chang, S. Deb, et al., % check full author list
+``Performance evaluation and design trade-offs for wireless network-on-chip architectures,''
+\textit{ACM J. Emerg. Technol. Comput. Syst.}, 2012, doi: 10.1145/2287696.2287706.
+```
+
+---
+
+## 9. Proposed research questions for the final
+
+These keep our Milestone 1 structure but answer the TA's points.
+
+- **RQ1 (low load, calibration plus wires).** Does average hop count predict
+  zero-load latency, and does it still rank topologies correctly when link delay
+  follows physical wire length?
+  *Method:* T0 vs. hops fit (calibration); then the wire-length experiment (task 2.3)
+  with weighted shortest paths.
+- **RQ2 (high load, routing-aware vs. routing-agnostic).** How accurately does
+  routing-aware channel load predict saturation, compared with the standard graph
+  metrics (average path length, bisection, betweenness)?
+  *Method:* MAE / relative error per predictor (task 2.1) and rank correlation plus
+  "same best topology" agreement (task 2.2), at 16 cores and, if done, 64 cores.
+- **RQ3 (where graphs fail, and what that means for real chips).** Which performance
+  limits are invisible to the topology graph (endpoint injection, router contention,
+  deadlock), which derived graph exposes them (channel dependency graph), and how do
+  these map to commercial designs (Intel mesh, TPU torus, GPU many-to-few)?
+  *Method:* residual analysis after the routing-aware model (Section 3.4), VC sweeps
+  (tasks 1.1, 2.4), CDG cycle detection (3.1), deadlock stress tests (1.4, 3.3), case
+  study (4.2).
+
+---
+
+## 10. Final report and slide outline
+
+**Report (IEEE format, same template as Milestone 1)**
+
+1. Introduction: problem, why graph models, contributions (3 bullets: routing-aware vs.
+   graph baselines; failure map incl. CDG; real-chip mapping).
+2. Related Work: Section 8.
+3. Approach: network construction, routing (via link weights), traffic, predictors
+   (Section 3.1 table), simulation method (warm-up, seeds, saturation and deadlock
+   rules).
+4. Results:
+   - RQ1: calibration fit; wire-length experiment.
+   - RQ2: baseline comparison figure and table; rank correlation; best-topology
+     agreement.
+   - RQ3: endpoint ceiling; contention gap vs. VCs; CDG and deadlock; real chips.
+5. Discussion and limitations.
+6. Conclusion.
+
+**Slides (about 10 to 12)**
+
+1. Title. 2. Problem and why it matters. 3. Prior work and the gap (one slide, the
+table from 8.1 compressed). 4. Approach (graph + routing → link load; gem5 validation).
+5. RQ1 (calibration + wires). 6. RQ2 headline figure (baseline comparison). 7. Why
+betweenness is wrong (Mesh transpose picture: XY paths vs. all shortest paths).
+8. RQ3: endpoint ceiling and contention. 9. RQ3: deadlock and CDG. 10. Real chips.
+11. Takeaways. 12. Backup: full table.
+
+---
+
+## 11. Timeline
+
+Final due date: **fill in** (first week of December). Suggested schedule from Nov 27:
+
+| Days | Simulation track | Analysis and writing track |
+|---|---|---|
+| Nov 27 | Phase 0 fixes; start 1.1 (sweep to 1.0) and 1.4 (Torus long runs) | Phase 0 fixes; 0.6 shared model module |
+| Nov 28-29 | 1.2 warm-up + seeds wrapper; VC sweeps (1.1, 2.4) | 2.1 baseline figure, 2.2 correlations, 3.1 CDG |
+| Nov 30 - Dec 1 | 2.3 wire-latency topologies + runs; start 3.3 dateline (decision point Dec 1) | Related work section; RQ rewrite; 4.2 case study |
+| Dec 2 | 4.1 64-core subset; finish or drop 3.3 | Results section with final numbers |
+| Dec 3+ | Re-runs for any gaps | Slides, dry run, final PDF |
+
+---
+
+## 12. Open decisions
+
+- [ ] Do we attempt the dateline C++ change (3.3), or ship the CDG analysis (3.1) and
+      list dateline VCs as future work? Decide by Dec 1.
+- [ ] Which relative-error definition do we use in the final (divide by sim or by
+      prediction)? Pick one and use it everywhere.
+- [ ] Do we include 64 cores (4.1) or keep the scope at 16?
+- [ ] Wire-length model for 2.3: unfolded torus (wrap = 3 tiles) or folded torus
+      (all links 2 tiles)? Unfolded is simpler and makes the point more strongly;
+      folded is what real chips do. Could show both.
+- [ ] Do we keep tornado as a separate column at 64 cores (it differs from neighbor
+      there)?
+
+---
+
+## 13. gem5 / Garnet reference notes
+
+Paths relative to `gem5/`.
+
+- **Routing.** `--routing-algorithm` 0 = table routing (default): picks the output with
+  minimum link weight, random among ties. 1 = XY (mesh only). 2 = custom stub (panics).
+  Our Mesh and Torus get XY behavior from weights (X = 1, Y = 2).
+  `src/mem/ruby/network/garnet/RoutingUnit.cc`.
+- **VC allocation (where dateline classes would go).**
+  - `OutputUnit::has_free_vc(int vnet)` and `OutputUnit::select_free_vc(int vnet)` in
+    `src/mem/ruby/network/garnet/OutputUnit.cc` (lines ~98-124) scan
+    `vnet * m_vc_per_vnet ... + m_vc_per_vnet` and take the first idle VC. There are no
+    classes.
+  - Called from `SwitchAllocator::send_allowed` (starts ~line 284; calls
+    `has_free_vc` ~line 300) and `SwitchAllocator::vc_allocate` (~line 342) in
+    `SwitchAllocator.cc`.
+  - Injection VC chosen in `NetworkInterface::calculateVC(int vnet)`
+    (`NetworkInterface.cc` ~line 469).
+- **Deadlock detection.** `NetworkInterface.cc` ~line 485 panics if a VC stays busy for
+  more than `--garnet-deadlock-threshold` cycles (default 50,000). Our 20k-cycle runs
+  never reach it, so we detect deadlock by throughput collapse instead.
+- **Link statistics.** `NetworkLink::getLinkUtilization()` (`NetworkLink.hh`) holds a
+  per-link flit count. `GarnetNetwork::collateStats()` (`GarnetNetwork.cc` ~line 554)
+  only sums them into `int_link_utilization`, `ext_in_link_utilization`,
+  `ext_out_link_utilization`, `avg_link_utilization`.
+- **Random seed.** `Random::globalSeed` defaults to 5489 (`src/base/random.cc`). Python
+  binding: `m5.core.seedRandom(seed)` (`src/python/pybind11/core.cc`). The synthetic
+  tester seeds each CPU's RNG with `Random::globalSeed + id` in its constructor
+  (`src/cpu/testers/garnet_synthetic_traffic/GarnetSyntheticTraffic.cc` line 107), so
+  set the seed before `m5.instantiate()`.
+- **Useful options.**
+  - `configs/example/garnet_synth_traffic.py`: `--synthetic`, `--injectionrate`,
+    `--sim-cycles`, `--num-packets-max`, `--single-sender-id`, `--single-dest-id`,
+    `--inj-vnet` (0 and 1: 1-flit; 2: 5-flit data; -1: mixed), `--precision`.
+  - `configs/network/Network.py`: `--router-latency`, `--link-latency`,
+    `--link-width-bits`, `--vcs-per-vnet`, `--routing-algorithm`,
+    `--garnet-deadlock-threshold`.
+- **Traffic quirk.** `uniform_random` can pick the source as the destination, so
+  measured average hops = graph average x (N-1)/N.
+- **Build.** `export CXX=$(pwd)/clang++-sdk` (macOS header workaround), then
+  `cd gem5 && scons build/NULL/gem5.opt -j$(sysctl -n hw.ncpu)`.

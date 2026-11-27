@@ -1,0 +1,548 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% The preceding line is only needed to identify funding in the first footnote.
+% If that is unneeded, please comment it out.
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+
+\graphicspath{{../../figures/}{../Latex_files/Milestone_1/figures/}{figures/}}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+% ---------------------------------------------------------------------------
+% Drafting helpers. Everything in red is a placeholder; delete before submitting.
+% Final report: due Mon 12/7/26, 11:59pm. Max 10 pages, IEEE conference format.
+% Plan and numbers: Documentation/Milestone_2.md
+% ---------------------------------------------------------------------------
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newenvironment{outline}{\color{red}\begin{itemize}}{\end{itemize}}
+\newcommand{\figplaceholder}[2]{%
+  \fbox{\parbox[c][#2][c]{0.95\linewidth}{\centering\color{red}\small #1}}}
+
+\begin{document}
+
+\title{NoC Topology Characterization Under Diverse Traffic Workloads
+}
+
+\author{
+\IEEEauthorblockN{Steve Cho}
+\IEEEauthorblockA{
+\textit{Department of Electrical and Computer Engineering} \\
+\textit{Carnegie Mellon University}\\
+Pittsburgh, PA, USA \\
+stevecho@andrew.cmu.edu
+}
+\and
+\IEEEauthorblockN{Kushal Agrawal}
+\IEEEauthorblockA{
+\textit{Department of Electrical and Computer Engineering} \\
+\textit{Carnegie Mellon University}\\
+Pittsburgh, PA, USA \\
+kushalag@andrew.cmu.edu
+}
+}
+
+\maketitle
+
+% ===========================================================================
+\begin{abstract}
+% ~150 words: overview of the project, approach, results. Past tense.
+\todo{About 150 words, one or two sentences per slot.}
+\begin{outline}
+  \item \textbf{Problem:} on-chip communication limits multicore
+  performance; which structural properties of a Network-on-Chip
+  topology determine its latency and throughput?
+  \item \textbf{Approach:} model Mesh, Torus, Ring, and Tree as graphs;
+  predict low-load latency from hop count and saturation from link load
+  under the routing the hardware actually uses; validate against
+  cycle-accurate gem5/Garnet simulation (\todo{N} runs, 8 traffic patterns).
+  \item \textbf{Key result:} routing-aware link load predicts saturation
+  with mean absolute error \todo{0.08 / final} versus \todo{0.17} for
+  edge betweenness and \todo{0.35} for the average-path-length bound.
+  \item \textbf{Where graphs fail:} endpoint injection limit, router
+  contention, deadlock (exposed by the channel dependency graph).
+  \item \textbf{Real chips:} \todo{one sentence on Intel mesh / TPU torus / GPU traffic}.
+\end{outline}
+\end{abstract}
+
+\begin{IEEEkeywords}
+Network-on-Chip, graph analysis, channel load, betweenness centrality,
+deadlock, gem5, Garnet
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction and Motivation}
+% ~0.75 page. Big picture, informal problem, objectives, novelty,
+% motivation and impact. Can reuse and tighten Milestone 1 Sec. I.
+
+\todo{Big picture (reuse Milestone 1 intro, tightened).}
+\begin{outline}
+  \item Multicore chips, GPUs, and accelerators connect cores, caches,
+  and memory controllers through a Network-on-Chip; as core counts
+  grow, communication becomes a first-order bottleneck.
+  \item The topology (how routers are wired) fixes path lengths and
+  where traffic concentrates; no single topology is best for every
+  traffic pattern.
+\end{outline}
+
+\todo{Informal problem statement.}
+\begin{outline}
+  \item Can we predict a topology's latency and throughput from its
+  graph alone, before running a cycle-accurate simulation? Which graph
+  properties matter, and when does the graph stop being enough?
+\end{outline}
+
+\todo{Objectives and what is novel.}
+\begin{outline}
+  \item Standard network-science metrics (average path length,
+  bisection, betweenness) assume traffic spreads over all shortest
+  paths or is routed optimally; on-chip routers use one deterministic
+  path. We compute link load under the actual routing function.
+  \item Head-to-head comparison of graph predictors against gem5/Garnet
+  on 4 topologies $\times$ 8 traffic patterns.
+  \item A map of where any topology-graph model fails, and a derived
+  graph (channel dependency graph) that captures deadlock.
+\end{outline}
+
+\todo{Motivation and impact.}
+\begin{outline}
+  \item Cheap, interpretable early design-space screening: name the
+  bottleneck link in milliseconds instead of hours of simulation.
+  \item Explains real design choices (Intel ring $\rightarrow$ mesh,
+  TPU torus, GPU many-to-few traffic).
+\end{outline}
+
+\todo{Contributions list (3 bullets) and one-sentence paper roadmap.}
+
+% ===========================================================================
+\section{Previous Work}
+% ~0.75--1 page. At least 5 references (2-person team). Write 2--3
+% coherent paragraphs, NOT a list. End with how our work differs.
+
+\todo{Paragraph 1: topology and traffic studies of on-chip networks.}
+\begin{outline}
+  \item Bakhoda et al.\ \cite{b1}: GPU many-to-few-to-many traffic
+  creates hotspots at memory controllers on a 2D mesh.
+  \item Pande et al.\ \cite{b2}: throughput, latency, and energy across
+  NoC topologies under varying traffic.
+  \item Textbook foundations: channel load and zero-load latency
+  \cite{b5}; router microarchitecture \cite{ocn}.
+\end{outline}
+
+\todo{Paragraph 2: graph-theoretic and network-science analysis of interconnects (closest to our core claim).}
+\begin{outline}
+  \item Average-path-length throughput bound \cite{singla14}; cut
+  metrics such as bisection bandwidth can mislead \cite{jyothi16}. Both
+  assume optimal routing.
+  \item Small-world NoC design via long-range links
+  \cite{ogras06,chang12}: average path length as the design objective.
+  \item Traffic-weighted edge betweenness as a NoC congestion proxy
+  \cite{maqsood}: closest prior work; assumes an even split over all
+  shortest paths.
+\end{outline}
+
+\todo{Paragraph 3: analytical and learned performance models, then positioning.}
+\begin{outline}
+  \item Queueing models with deterministic routing
+  \cite{ogras10,kiasari13}; survey \cite{kiasari13survey}; traffic is
+  non-stationary in practice \cite{bogdan09}.
+  \item Learned predictors: SVR \cite{qian16}, graph neural networks
+  \cite{graphnoc}; need training data per design.
+  \item \textbf{How we differ:} a parameter-free graph quantity
+  (channel load under the real routing function \cite{towles02})
+  compared directly against routing-agnostic graph metrics on
+  cycle-accurate simulation, plus a failure map including deadlock via
+  the channel dependency graph \cite{b6}. Do \emph{not} claim to be the
+  first routing-aware model (see \cite{ogras10,kiasari13}).
+  \item Draft paragraph: \texttt{Documentation/Milestone\_2.md}, Sec.~8.3.
+\end{outline}
+
+% ===========================================================================
+\section{Approach}
+% ~2--2.5 pages. Problem formulation, methodology, assumptions, simple
+% examples. Much of Milestone 1 Sec. III can be reused.
+
+\subsection{Problem Formulation}
+\todo{Define inputs and outputs.}
+\begin{outline}
+  \item Inputs: topology graph $G=(V,E)$ (routers, directed links),
+  routing function $R$ (path(s) for each source--destination pair),
+  traffic matrix $T$ (pattern), injection rate $\lambda$.
+  \item Outputs: zero-load latency $T_0$; saturation throughput
+  $\Theta$; deadlock-freedom.
+  \item Goal: predict outputs from $(G, R, T)$ alone and compare to
+  gem5/Garnet.
+\end{outline}
+
+\subsection{Network Construction}
+\todo{Reuse Milestone 1 ``Nodes and links'' and ``Topologies''. Mention
+we implemented Torus, Ring, Tree for gem5. If 64-core runs are done, add sizes.}
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=\textwidth]{networks.png}
+  \caption{The four 16-core topologies as graphs. Orange nodes are
+  routers with an attached core; grey squares are forwarding-only
+  routers. Link color shows normalized edge betweenness.
+  \todo{Update caption if the figure changes.}}
+  \label{fig:networks}
+\end{figure*}
+
+\begin{table}[!t]
+  \caption{Structural properties of the 16-core topologies}
+  \label{tab:graph}
+  \centering
+  \begin{tabular}{lcccc}
+    \hline
+    & \textbf{Mesh} & \textbf{Torus} & \textbf{Ring} & \textbf{Tree} \\
+    \hline
+    Routers                 & 16   & 16   & 16   & 31   \\
+    Links                   & 24   & 32   & 16   & 30   \\
+    Router degree           & 2--4 & 4    & 2    & 1--3 \\
+    Diameter (hops)         & 6    & 4    & 8    & 8    \\
+    Avg.\ hops (core pairs) & 2.67 & 2.13 & 4.27 & 6.53 \\
+    Bisection width (links) & 4    & 8    & 2    & 1    \\
+    \hline
+  \end{tabular}
+  % TODO: optionally add algebraic connectivity (lambda_2) and max edge
+  % betweenness rows if used in the RQ3 correlation analysis.
+\end{table}
+
+\subsection{Routing and Traffic}
+\todo{Reuse Milestone 1 ``Routing'' and ``Input data''. Add: Garnet
+table routing with link weights (X = 1, Y = 2) produces XY routing on
+Mesh and Torus; ties broken randomly.}
+
+\subsection{Graph-Based Predictors}
+\todo{Low load: zero-load latency model (Milestone 1 Eq.~1), and the
+wire-length-weighted version (shortest paths with per-link latency
+proportional to physical length).}
+
+\todo{High load: routing-aware channel load (Milestone 1 Eq.~2) and the
+endpoint cap $\min(\Theta^{*}, \Theta_{\mathrm{NI}})$ if Phase~1
+confirms it.}
+
+\todo{Baselines (one sentence each + formula): average-path-length
+bound \cite{singla14}, bisection bound, betweenness / even split over
+all shortest paths \cite{maqsood}.}
+
+\todo{Worked example (keep it short): Mesh transpose. XY routing sends
+all of a row's traffic down one column, giving $\Theta^{*}=0.33$;
+spreading over all shortest paths gives $0.77$; gem5 measures $0.35$.
+Optional small figure: XY paths vs.\ all shortest paths on the
+$4\times4$ mesh.}
+
+\subsection{Deadlock and the Channel Dependency Graph}
+\todo{Define the channel dependency graph (nodes = directed links; edge
+$a \rightarrow b$ if a routed path uses $a$ then $b$). Acyclic implies
+deadlock-free \cite{b6}. Expected: Mesh XY and Tree acyclic; Ring and
+Torus cyclic. If dateline virtual channels are implemented, describe
+them here.}
+
+\subsection{Assumptions}
+\todo{Reuse Milestone 1 assumptions list; update: link latency now
+varies in the wire-length experiment; packet size (1 flit, or 5 if
+multi-flit runs are done); same traffic mapping on every topology.}
+
+\subsection{Research Questions}
+\begin{outline}
+  \item \textbf{RQ1 (low load):} Does average hop count predict
+  zero-load latency (calibration), and does it still rank topologies
+  correctly when link delay follows physical wire length?
+  \item \textbf{RQ2 (high load):} How accurately does routing-aware
+  channel load predict saturation, compared with routing-agnostic graph
+  metrics (path length, bisection, betweenness)?
+  \item \textbf{RQ3 (where graphs fail):} Which limits are invisible to
+  the topology graph (endpoint injection, router contention, deadlock),
+  which derived graph exposes them, and how do they map to commercial
+  designs?
+\end{outline}
+
+% ===========================================================================
+\section{Experimental Setup and Results}
+% ~3--3.5 pages. Main results with tables/plots; real-world significance;
+% limitations and possible solutions.
+
+\subsection{Experimental Setup}
+\todo{gem5 version and build; Garnet parameters (1-cycle routers and
+links, \todo{4} VCs, 1-flit packets); \todo{N} cores; injection rates
+0.025--\todo{1.0} in steps of 0.025; \todo{cycles} cycles with
+\todo{warm-up} warm-up; \todo{k} random seeds; total runs \todo{N}.}
+
+\todo{Saturation rule (latency $> 3T_0$ or delivered $< 95\%$ of
+offered) and deadlock rule (delivered $< 10\%$ of offered).}
+
+\todo{Sanity check: uniform-random hop counts match the graph within
+1\% once self-addressed packets (0 hops) are included.}
+
+\subsection{RQ1: Low-Load Latency}
+\todo{Calibration: $T_0 = 2.01\,H_{\mathrm{avg}} + 4.98$, $R^2=1.000$,
+expected by construction (2 cycles per hop, $\approx$5 cycles network
+interface overhead). Then the wire-length result: does the Torus keep
+its advantage once wrap-around links cost more cycles?}
+
+\begin{figure}[!t]
+  \centering
+  \figplaceholder{Fig.: zero-load latency, hop-count prediction vs.\
+  wire-weighted prediction vs.\ gem5, per topology.}{4.2cm}
+  \caption{\todo{RQ1 wire-length experiment caption.}}
+  \label{fig:rq1}
+\end{figure}
+
+\subsection{RQ2: Saturation Throughput}
+\todo{Headline: routing-aware link load vs.\ graph-only baselines.
+Numbers below are provisional (Milestone 1 data, 16 cores, 27 cells,
+Ring uniform-random deadlock excluded); regenerate with
+\texttt{python3 analysis/baseline\_comparison.py} after the final sweep.}
+
+\begin{table}[!t]
+  \caption{Saturation prediction error of graph-based predictors
+  versus gem5/Garnet (16 cores). \todo{Provisional.}}
+  \label{tab:baselines}
+  \centering
+  \begin{tabular}{lcc}
+    \hline
+    \textbf{Predictor} & \textbf{MAE} & \textbf{Rel.\ error} \\
+    \hline
+    Average-path-length bound \cite{singla14} & 0.354 & 104\% \\
+    Bisection bound                           & 0.241 & 53\%  \\
+    Betweenness (even split) \cite{maqsood}   & 0.172 & 33\%  \\
+    \textbf{Routing-aware (ours)}             & \textbf{0.077} & \textbf{12\%} \\
+    Ours + endpoint cap                       & \todo{0.025} & \todo{6\%} \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+  \centering
+  \figplaceholder{Fig.: predicted vs.\ simulated saturation, one marker
+  style per predictor, $y=x$ line; highlight Mesh transpose and
+  bit-reverse.}{5cm}
+  \caption{\todo{RQ2 baseline comparison caption.}}
+  \label{fig:rq2}
+\end{figure}
+
+\todo{Full predicted/simulated table per topology and pattern (updated
+Milestone 1 Table II), possibly as a \texttt{table*}. Which topology
+wins per pattern and why (bisection, wrap-around links).}
+
+\todo{Optional: 64-core results (tornado now differs from neighbor;
+betweenness vs.\ XY still differs by 2--2.5$\times$).}
+
+\subsection{RQ3: Where the Graph Model Fails}
+\todo{Endpoint injection ceiling: identical 0.80 limit and queueing
+latency on every topology; dependence on virtual-channel count.}
+
+\todo{Router contention: Mesh/Torus uniform reach \todo{0.63/0.75} of a
+bound of 1.0; trend with VC count; compare with the 60--75\% of bound
+typical in practice \cite{towles02}.}
+
+\todo{Deadlock: Ring uniform-random throughput collapses at 0.275;
+channel dependency graph cycles; Torus result from long runs; dateline
+fix if implemented.}
+
+\begin{figure}[!t]
+  \centering
+  \figplaceholder{Fig.: channel dependency graph of the 16-node Ring
+  with the cycle highlighted (and/or Ring latency before/after dateline
+  VCs).}{4.2cm}
+  \caption{\todo{RQ3 deadlock caption.}}
+  \label{fig:cdg}
+\end{figure}
+
+\todo{Real-chip case study: Intel Xeon ring $\rightarrow$ mesh (ring
+bisection limit), TPU v4 torus \cite{jouppi23} (wrap links, deadlock
+avoidance), GPU many-to-few traffic \cite{b1} (hotspots, endpoint limit).}
+
+\subsection{Real-World Significance}
+\todo{What a designer gains: name the bottleneck link and a throughput
+estimate in milliseconds; know when to trust it and when to simulate.}
+
+\subsection{Limitations and Possible Solutions}
+\begin{outline}
+  \item Synthetic, stationary traffic; real traffic is bursty and
+  non-stationary \cite{bogdan09}. Solution: trace-driven traffic.
+  \item Single router microarchitecture and packet size. Solution:
+  sweep router latency, VCs, multi-flit packets.
+  \item 16 cores \todo{(and 64)}. Solution: larger meshes, 3D topologies.
+  \item Bound-type model does not predict latency under load. Solution:
+  per-link queueing model \cite{ogras10,kiasari13}.
+\end{outline}
+
+% ===========================================================================
+\section{Conclusion and Future Work}
+% ~0.5 page. Main ideas and findings; impact; future extensions.
+\todo{Summary of findings per RQ (one or two sentences each).}
+
+\todo{Impact: routing awareness is the missing ingredient in standard
+graph metrics for on-chip networks.}
+
+\todo{Future work: adaptive routing, heterogeneous/chiplet topologies,
+real application traces, latency-under-load model, many-to-few
+traffic.}
+
+% ===========================================================================
+\section{Contributions and Lessons Learned}
+% ~0.5 page. Each member's specific contributions; takeaways.
+
+\subsection{Contributions}
+\begin{outline}
+  \item \textbf{Steve Cho:} \todo{specific contributions}.
+  \item \textbf{Kushal Agrawal:} \todo{specific contributions}.
+  \item \textbf{Both:} \todo{shared work, e.g., final comparison, case
+  study, report, presentation}.
+\end{outline}
+% Milestone 1 listed: Steve - graph-metric and stats parser, Mesh/Torus
+% analysis; Kushal - sweep script, Ring/Tree analysis; both - final
+% comparison, case study, presentation, report. Update to what was
+% actually done.
+
+\subsection{Lessons Learned}
+\begin{outline}
+  \item \todo{e.g., a model's assumptions (routing) matter as much as
+  the topology.}
+  \item \todo{e.g., sanity checks catch simulator quirks (self-addressed
+  packets, sweep ceilings).}
+  \item \todo{e.g., building and modifying gem5/Garnet.}
+\end{outline}
+
+% ===========================================================================
+\begin{thebibliography}{00}
+
+\bibitem{b1}
+A. Bakhoda, J. Kim, and T. M. Aamodt,
+``Throughput-effective on-chip networks for manycore accelerators,''
+in \textit{Proc. 43rd Annu. IEEE/ACM Int. Symp. Microarchitecture (MICRO)},
+2010, pp. 421--432, doi: 10.1109/MICRO.2010.50.
+
+\bibitem{b2}
+P. P. Pande, C. Grecu, M. Jones, A. Ivanov, and R. Saleh,
+``Performance evaluation and design trade-offs for network-on-chip interconnect architectures,''
+\textit{IEEE Trans. Comput.},
+vol. 54, no. 8, pp. 1025--1040, 2005,
+doi: 10.1109/TC.2005.134.
+
+\bibitem{b3}
+N. Binkert, B. Beckmann, G. Black, S. K. Reinhardt, A. Saidi, A. Basu,
+J. Hestness, D. R. Hower, T. Krishna, S. Sardashti, R. Sen, K. Sewell,
+M. Shoaib, N. Vaish, M. D. Hill, and D. A. Wood,
+``The gem5 simulator,''
+\textit{ACM SIGARCH Comput. Archit. News},
+vol. 39, no. 2, pp. 1--7, 2011,
+doi: 10.1145/2024716.2024718.
+
+\bibitem{b4}
+N. Agarwal, T. Krishna, L.-S. Peh, and N. K. Jha,
+``GARNET: A detailed on-chip network model inside a full-system simulator,''
+in \textit{Proc. IEEE Int. Symp. Performance Analysis of Systems and Software (ISPASS)},
+2009, pp. 33--42,
+doi: 10.1109/ISPASS.2009.4919636.
+
+\bibitem{b5}
+W. J. Dally and B. Towles,
+\textit{Principles and Practices of Interconnection Networks}.
+San Francisco, CA, USA: Morgan Kaufmann, 2004.
+
+\bibitem{b6}
+W. J. Dally and C. L. Seitz,
+``Deadlock-free message routing in multiprocessor interconnection networks,''
+\textit{IEEE Trans. Comput.}, vol. C-36, no. 5, pp. 547--553, May 1987,
+doi: 10.1109/TC.1987.1676939.
+
+\bibitem{b7}
+A. A. Hagberg, D. A. Schult, and P. J. Swart,
+``Exploring network structure, dynamics, and function using NetworkX,''
+in \textit{Proc. 7th Python in Science Conf. (SciPy)}, 2008, pp. 11--15.
+
+\bibitem{ocn}
+N. Enright Jerger, T. Krishna, and L.-S. Peh,
+\textit{On-Chip Networks}, 2nd ed.,
+ser. Synthesis Lectures on Computer Architecture.
+San Rafael, CA, USA: Morgan \& Claypool, 2017.
+
+% --- New references (see Documentation/Milestone_2.md Sec. 8). Fields
+% marked "check" must be verified before submitting. Remove any that end
+% up uncited.
+
+\bibitem{singla14}
+A. Singla, P. B. Godfrey, and A. Kolla,
+``High throughput data center topology design,''
+in \textit{Proc. 11th USENIX Symp. Networked Systems Design and Implementation (NSDI)},
+2014, pp. 29--41.
+
+\bibitem{jyothi16}
+S. A. Jyothi, A. Singla, P. B. Godfrey, and A. Kolla,
+``Measuring and understanding throughput of network topologies,''
+in \textit{Proc. Int. Conf. High Performance Computing, Networking, Storage and Analysis (SC)},
+2016. % check pages
+
+\bibitem{maqsood}
+T. Maqsood, K. Bilal, and S. A. Madani,
+``Congestion-aware core mapping for network-on-chip based systems using betweenness centrality,''
+\textit{Future Generation Computer Systems}, % check volume, pages, year
+doi: 10.1016/j.future.2016.12.031.
+
+\bibitem{ogras06}
+U. Y. Ogras and R. Marculescu,
+``\,`It's a small world after all'\,'': NoC performance optimization via long-range link insertion,''
+\textit{IEEE Trans. Very Large Scale Integr. (VLSI) Syst.}, vol. 14, no. 7, Jul. 2006. % check pages
+
+\bibitem{chang12}
+K. Chang, S. Deb, et al., % check full author list
+``Performance evaluation and design trade-offs for wireless network-on-chip architectures,''
+\textit{ACM J. Emerg. Technol. Comput. Syst.}, 2012, doi: 10.1145/2287696.2287706.
+
+\bibitem{ogras10}
+U. Y. Ogras, P. Bogdan, and R. Marculescu,
+``An analytical approach for network-on-chip performance analysis,''
+\textit{IEEE Trans. Comput.-Aided Design Integr. Circuits Syst.},
+vol. 29, no. 12, pp. 2001--2013, Dec. 2010.
+
+\bibitem{kiasari13}
+A. E. Kiasari, Z. Lu, and A. Jantsch,
+``An analytical latency model for networks-on-chip,''
+\textit{IEEE Trans. Very Large Scale Integr. (VLSI) Syst.},
+vol. 21, no. 1, pp. 113--123, Jan. 2013.
+
+\bibitem{kiasari13survey}
+A. E. Kiasari, A. Jantsch, and Z. Lu,
+``Mathematical formalisms for performance evaluation of networks-on-chip,''
+\textit{ACM Comput. Surv.}, vol. 45, no. 3, Art. 38, Jun. 2013.
+
+\bibitem{bogdan09}
+P. Bogdan and R. Marculescu,
+``Statistical physics approaches for network-on-chip traffic characterization,''
+in \textit{Proc. IEEE/ACM CODES+ISSS}, 2009, pp. 461--470.
+
+\bibitem{qian16}
+Z. Qian, D.-C. Juan, P. Bogdan, C.-Y. Tsui, D. Marculescu, and R. Marculescu,
+``A support vector regression (SVR)-based latency model for network-on-chip (NoC) architectures,''
+\textit{IEEE Trans. Comput.-Aided Design Integr. Circuits Syst.},
+vol. 35, no. 3, pp. 471--484, 2016. % check author list
+
+\bibitem{graphnoc}
+G. Malik and N. Kapre,
+``GraphNoC: Graph neural networks for application-specific FPGA NoC performance prediction,''
+in \textit{Proc. Int. Conf. Field-Programmable Technology (ICFPT)}, 2024.
+
+\bibitem{towles02}
+B. Towles and W. J. Dally,
+``Worst-case traffic for oblivious routing functions,''
+in \textit{Proc. 14th ACM Symp. Parallel Algorithms and Architectures (SPAA)}, 2002.
+
+\bibitem{jouppi23}
+N. P. Jouppi \textit{et al.},
+``TPU v4: An optically reconfigurable supercomputer for machine learning with hardware support for embeddings,''
+in \textit{Proc. 50th Annu. Int. Symp. Computer Architecture (ISCA)}, 2023. % check pages
+
+% TODO: add a citable source for the Intel Xeon (Skylake-SP) mesh.
+
+\end{thebibliography}
+
+\end{document}
