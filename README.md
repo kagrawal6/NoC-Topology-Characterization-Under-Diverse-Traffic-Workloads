@@ -58,6 +58,9 @@ python analysis/phase2_analysis.py
 # Phase 3: channel dependency graphs, deadlock stress, dateline VCs (~1 h; patched gem5)
 bash scripts/phase3_sweeps.sh
 python analysis/phase3_analysis.py
+
+# Slide-ready figures for the final presentation (no new runs)
+python analysis/presentation_figures.py
 ```
 
 `scripts/sweep.py` symlinks `topologies/` into gem5 and sets clocks correctly. Useful flags: `--topologies`, `--patterns`, `--rates`, `--vcs`, `--seeds`, `--warmup-cycles`, `--window-cycles`, `--dateline` (Ring/Torus, even `--vcs`), `--jobs`, `--timeout`, `--run-dir`. It refuses to overwrite an existing `--out` CSV unless you pass `--force`.
@@ -71,5 +74,5 @@ python analysis/phase3_analysis.py
 | `patches/` | `gem5-dateline.patch`: opt-in dateline VC classes in Garnet |
 | `analysis/` | `noc_model.py` (shared traffic, topologies, routing, predictors, channel dependency graphs) + analysis and plotting scripts |
 | `results/` | CSVs (+ `runs/`) |
-| `figures/` | `networks.png`, `prelim_results.png`; Phase 2: `baseline_comparison.png`, `wire_latency.png`, `vc_sweep.png`, `latency_vs_load.png`; Phase 3: `cdg.png`, `dateline.png` |
-| `Documentation/` | Project docs and milestones |
+| `figures/` | `networks.png`, `prelim_results.png`; Phase 2: `baseline_comparison.png`, `wire_latency.png`, `vc_sweep.png`, `latency_vs_load.png`; Phase 3: `cdg.png`, `dateline.png`; `presentation/`: dark-theme slide figures |
+| `Documentation/` | Project docs and milestones; `Presentation_2.md`: final-presentation review |
