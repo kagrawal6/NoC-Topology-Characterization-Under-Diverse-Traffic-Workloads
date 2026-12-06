@@ -1,0 +1,306 @@
+gem5-dateline.patch: dateline virtual-channel classes for Garnet
+=================================================================
+
+Authors of this patch: Steve Cho and Kushal Agrawal
+18-755 Networks in the Real World, Fall 2026, Carnegie Mellon University
+
+AI acknowledgment:
+We used ChatGPT, Claude, and Cursor to help write and debug parts of this
+code, explain concepts, and improve the comments and documentation.
+We take responsibility for the code, experiments, and results.
+
+The files patched below belong to gem5 and keep their original copyright
+and license headers (BSD-style, see GEM5_LICENSE). Only the +/- lines are
+ours. This text is ignored by `git apply` and `patch`, which start at the
+first "diff --git" line.
+
+Base:   gem5 25.1.0.1, commit f5c5a6e390f55dd5984977815bf9d0bd05da6945
+        (https://github.com/gem5/gem5). Not tested on other versions.
+Size:   8 files under src/mem/ruby/network/garnet/, 104 lines added (93 not
+        counting blank lines) and 13 removed.
+Apply:  cd gem5 && git apply ../gem5_patch/gem5-dateline.patch
+        then rebuild gem5 (see README.md, section 4).
+
+What it does. Garnet normally lets a packet take any free VC of its virtual
+network on every hop, so a ring or torus can deadlock. With this patch a
+router-to-router link can be given a ring dimension (vc_class_dim >= 0) and
+a dateline flag. On such links each vnet's VCs are split into two halves:
+class 0 (lower half) and class 1 (upper half). A packet switches to class 1
+when it crosses the dateline link and keeps class 1 on later links of the
+same dimension; when it moves to a new dimension it starts again in class 0.
+This is the standard dateline scheme (Dally & Seitz 1987; Dally & Towles
+2004), which makes the channel dependency graph of Ring/Torus routing acyclic.
+
+  GarnetLink.py/.hh/.cc  two new IntLink parameters: vc_class_dim
+                         (default -1 = off) and dateline (default False)
+  GarnetNetwork.cc       passes them to the output unit of the link's
+                         source router when the link is built
+  CommonTypes.hh         RouteInfo (carried by every flit) gets vc_class and
+                         vc_dim: the class and dimension the packet holds
+  OutputUnit.hh/.cc      set_vc_classes() (fatal error for an odd VC count),
+                         next_vc_class() (which class a packet needs on this
+                         link), and has_free_vc()/select_free_vc() restricted
+                         to that class's half of the VCs
+  SwitchAllocator.cc     asks the output unit for the packet's class when
+                         checking for and allocating a free output VC, and
+                         stores the new class in the head flit's RouteInfo
+
+Default behavior. With vc_class_dim = -1 on every link (what you get unless
+our topologies/Ring.py or Torus.py are run with --dateline), next_vc_class()
+returns -1 and VC allocation is the same as unpatched gem5. We checked this
+by repeating 219 runs on the patched build: every output column matched the
+pre-patch results exactly (checks/verify_dateline_patch.sh and
+compare_regression.py). The NI (external links) is not classed, so a packet
+may still be injected into any VC.
+
+diff --git a/src/mem/ruby/network/garnet/CommonTypes.hh b/src/mem/ruby/network/garnet/CommonTypes.hh
+index 0bf6f36..d6fd012 100644
+--- a/src/mem/ruby/network/garnet/CommonTypes.hh
++++ b/src/mem/ruby/network/garnet/CommonTypes.hh
+@@ -57,7 +57,7 @@ struct RouteInfo
+ {
+     RouteInfo()
+         : vnet(0), src_ni(0), src_router(0), dest_ni(0), dest_router(0),
+-          hops_traversed(0)
++          hops_traversed(0), vc_class(0), vc_dim(-1)
+     {}
+ 
+     // destination format for table-based routing
+@@ -70,6 +70,11 @@ struct RouteInfo
+     int dest_ni;
+     int dest_router;
+     int hops_traversed;
++
++    // Dateline VC class of the channel the packet holds, and the ring
++    // dimension of that channel (-1 before the first classed link).
++    int vc_class;
++    int vc_dim;
+ };
+ 
+ #define INFINITE_ 10000
+diff --git a/src/mem/ruby/network/garnet/GarnetLink.cc b/src/mem/ruby/network/garnet/GarnetLink.cc
+index a22bc34..bcb3b12 100644
+--- a/src/mem/ruby/network/garnet/GarnetLink.cc
++++ b/src/mem/ruby/network/garnet/GarnetLink.cc
+@@ -58,6 +58,9 @@ GarnetIntLink::GarnetIntLink(const Params &p)
+     srcSerdesEn = p.src_serdes;
+     dstSerdesEn = p.dst_serdes;
+ 
++    vcClassDim = p.vc_class_dim;
++    dateline = p.dateline;
++
+     srcBridgeEn = false;
+     dstBridgeEn = false;
+ 
+diff --git a/src/mem/ruby/network/garnet/GarnetLink.hh b/src/mem/ruby/network/garnet/GarnetLink.hh
+index 160edb1..eb716c3 100644
+--- a/src/mem/ruby/network/garnet/GarnetLink.hh
++++ b/src/mem/ruby/network/garnet/GarnetLink.hh
+@@ -76,6 +76,9 @@ class GarnetIntLink : public BasicIntLink
+     bool srcCdcEn;
+     bool dstCdcEn;
+ 
++    int vcClassDim;
++    bool dateline;
++
+     NetworkBridge* srcNetBridge;
+     NetworkBridge* dstNetBridge;
+ 
+diff --git a/src/mem/ruby/network/garnet/GarnetLink.py b/src/mem/ruby/network/garnet/GarnetLink.py
+index 5cd9abe..c9b30ab 100644
+--- a/src/mem/ruby/network/garnet/GarnetLink.py
++++ b/src/mem/ruby/network/garnet/GarnetLink.py
+@@ -96,6 +96,17 @@ class GarnetIntLink(BasicIntLink):
+     src_cdc = Param.Bool(False, "Enable Clock Domain Crossing")
+     dst_cdc = Param.Bool(False, "Enable Clock Domain Crossing")
+ 
++    # Dateline virtual-channel classes (Dally & Seitz) for ring and torus
++    # topologies. On a link with vc_class_dim >= 0, each vnet's VCs are
++    # split into class 0 (lower half) and class 1 (upper half). A packet
++    # uses class 1 on a dateline link and on every later link of the same
++    # dimension, and class 0 otherwise. vc_class_dim = -1 (the default)
++    # leaves VC allocation unchanged.
++    vc_class_dim = Param.Int(
++        -1, "ring dimension of this link for dateline VC classes"
++    )
++    dateline = Param.Bool(False, "packets crossing this link use VC class 1")
++
+     # The src_serdes and dst_serdes flags are used to enable
+     # the Serializer-Deserializer units at the source and
+     # destination end of the link respectively. Enabling
+diff --git a/src/mem/ruby/network/garnet/GarnetNetwork.cc b/src/mem/ruby/network/garnet/GarnetNetwork.cc
+index 5792269..b9f3503 100644
+--- a/src/mem/ruby/network/garnet/GarnetNetwork.cc
++++ b/src/mem/ruby/network/garnet/GarnetNetwork.cc
+@@ -43,6 +43,7 @@
+ #include "mem/ruby/network/garnet/GarnetLink.hh"
+ #include "mem/ruby/network/garnet/NetworkInterface.hh"
+ #include "mem/ruby/network/garnet/NetworkLink.hh"
++#include "mem/ruby/network/garnet/OutputUnit.hh"
+ #include "mem/ruby/network/garnet/Router.hh"
+ #include "mem/ruby/system/RubySystem.hh"
+ 
+@@ -363,6 +364,13 @@ GarnetNetwork::makeInternalLink(SwitchID src, SwitchID dest, BasicLink* link,
+                         link->m_weight, credit_link,
+                         m_routers[dest]->get_vc_per_vnet());
+     }
++
++    // Dateline VC classes on the output port just added for this link.
++    if (garnet_link->vcClassDim >= 0) {
++        int port = m_routers[src]->get_num_outports() - 1;
++        m_routers[src]->getOutputUnit(port)->set_vc_classes(
++            garnet_link->vcClassDim, garnet_link->dateline);
++    }
+ }
+ 
+ // Total routers in the network
+diff --git a/src/mem/ruby/network/garnet/OutputUnit.cc b/src/mem/ruby/network/garnet/OutputUnit.cc
+index d5ad753..9b5fdc8 100644
+--- a/src/mem/ruby/network/garnet/OutputUnit.cc
++++ b/src/mem/ruby/network/garnet/OutputUnit.cc
+@@ -31,6 +31,7 @@
+ 
+ #include "mem/ruby/network/garnet/OutputUnit.hh"
+ 
++#include "base/logging.hh"
+ #include "debug/RubyNetwork.hh"
+ #include "mem/ruby/network/garnet/Credit.hh"
+ #include "mem/ruby/network/garnet/CreditLink.hh"
+@@ -93,12 +94,47 @@ OutputUnit::has_credit(int out_vc)
+ }
+ 
+ 
++void
++OutputUnit::set_vc_classes(int dim, bool dateline)
++{
++    bool odd_vcs = m_vc_per_vnet & 1;
++    fatal_if(odd_vcs, "Dateline VC classes need an even --vcs-per-vnet, "
++             "got %d", m_vc_per_vnet);
++    m_vc_class_dim = dim;
++    m_dateline = dateline;
++}
++
++int
++OutputUnit::next_vc_class(const RouteInfo &route) const
++{
++    if (m_vc_class_dim < 0)
++        return -1;
++    if (m_dateline)
++        return 1;
++    // Stay in class 1 along the same dimension; a new dimension starts at 0.
++    return route.vc_dim == m_vc_class_dim ? route.vc_class : 0;
++}
++
++// VCs [first, last) of a vnet, or of one class within it.
++void
++OutputUnit::vc_range(int vnet, int vc_class, int &first, int &last) const
++{
++    first = vnet*m_vc_per_vnet;
++    last = first + m_vc_per_vnet;
++    if (vc_class >= 0) {
++        int half = m_vc_per_vnet / 2;
++        first += vc_class * half;
++        last = first + half;
++    }
++}
++
+ // Check if the output port (i.e., input port at next router) has free VCs.
+ bool
+-OutputUnit::has_free_vc(int vnet)
++OutputUnit::has_free_vc(int vnet, int vc_class)
+ {
+-    int vc_base = vnet*m_vc_per_vnet;
+-    for (int vc = vc_base; vc < vc_base + m_vc_per_vnet; vc++) {
++    int first, last;
++    vc_range(vnet, vc_class, first, last);
++    for (int vc = first; vc < last; vc++) {
+         if (is_vc_idle(vc, curTick()))
+             return true;
+     }
+@@ -108,10 +144,11 @@ OutputUnit::has_free_vc(int vnet)
+ 
+ // Assign a free output VC to the winner of Switch Allocation
+ int
+-OutputUnit::select_free_vc(int vnet)
++OutputUnit::select_free_vc(int vnet, int vc_class)
+ {
+-    int vc_base = vnet*m_vc_per_vnet;
+-    for (int vc = vc_base; vc < vc_base + m_vc_per_vnet; vc++) {
++    int first, last;
++    vc_range(vnet, vc_class, first, last);
++    for (int vc = first; vc < last; vc++) {
+         if (is_vc_idle(vc, curTick())) {
+             outVcState[vc].setState(ACTIVE_, curTick());
+             return vc;
+diff --git a/src/mem/ruby/network/garnet/OutputUnit.hh b/src/mem/ruby/network/garnet/OutputUnit.hh
+index b07035c..68b9619 100644
+--- a/src/mem/ruby/network/garnet/OutputUnit.hh
++++ b/src/mem/ruby/network/garnet/OutputUnit.hh
+@@ -67,8 +67,15 @@ class OutputUnit : public Consumer
+     void decrement_credit(int out_vc);
+     void increment_credit(int out_vc);
+     bool has_credit(int out_vc);
+-    bool has_free_vc(int vnet);
+-    int select_free_vc(int vnet);
++    // vc_class -1 searches all VCs of the vnet; 0 or 1 only that half.
++    bool has_free_vc(int vnet, int vc_class = -1);
++    int select_free_vc(int vnet, int vc_class = -1);
++
++    void set_vc_classes(int dim, bool dateline);
++    // VC class a packet holding a channel described by `route` must use on
++    // this output link, or -1 if this link has no VC classes.
++    int next_vc_class(const RouteInfo &route) const;
++    int get_vc_class_dim() const { return m_vc_class_dim; }
+ 
+     inline PortDirection get_direction() { return m_direction; }
+ 
+@@ -115,6 +122,12 @@ class OutputUnit : public Consumer
+     NetworkLink *m_out_link;
+     CreditLink *m_credit_link;
+ 
++    void vc_range(int vnet, int vc_class, int &first, int &last) const;
++
++    // Dateline VC classes; -1 means none on this link.
++    int m_vc_class_dim = -1;
++    bool m_dateline = false;
++
+     // This is for the network link to consume
+     flitBuffer outBuffer;
+     // vc state of downstream router
+diff --git a/src/mem/ruby/network/garnet/SwitchAllocator.cc b/src/mem/ruby/network/garnet/SwitchAllocator.cc
+index e31733d..6c230d2 100644
+--- a/src/mem/ruby/network/garnet/SwitchAllocator.cc
++++ b/src/mem/ruby/network/garnet/SwitchAllocator.cc
+@@ -297,7 +297,9 @@ SwitchAllocator::send_allowed(int inport, int invc, int outport, int outvc)
+         // needs outvc
+         // this is only true for HEAD and HEAD_TAIL flits.
+ 
+-        if (output_unit->has_free_vc(vnet)) {
++        int vc_class = output_unit->next_vc_class(
++            m_router->getInputUnit(inport)->peekTopFlit(invc)->get_route());
++        if (output_unit->has_free_vc(vnet, vc_class)) {
+ 
+             has_outvc = true;
+ 
+@@ -341,9 +343,18 @@ SwitchAllocator::send_allowed(int inport, int invc, int outport, int outvc)
+ int
+ SwitchAllocator::vc_allocate(int outport, int inport, int invc)
+ {
+-    // Select a free VC from the output port
+-    int outvc =
+-        m_router->getOutputUnit(outport)->select_free_vc(get_vnet(invc));
++    // Select a free VC from the output port, in the packet's dateline VC
++    // class if this link has classes. The head flit carries the class on.
++    auto output_unit = m_router->getOutputUnit(outport);
++    flit *t_flit = m_router->getInputUnit(inport)->peekTopFlit(invc);
++    RouteInfo route = t_flit->get_route();
++    int vc_class = output_unit->next_vc_class(route);
++    int outvc = output_unit->select_free_vc(get_vnet(invc), vc_class);
++    if (vc_class >= 0) {
++        route.vc_class = vc_class;
++        route.vc_dim = output_unit->get_vc_class_dim();
++        t_flit->set_route(route);
++    }
+ 
+     // has to get a valid VC since it checked before performing SA
+     assert(outvc != -1);

@@ -1,0 +1,4 @@
+topology,pattern,rate,sim_ticks,packets_injected,packets_received,avg_latency,avg_network_latency,avg_queueing_latency,avg_hops,status,throughput,vcs,sim_cycles,warmup_cycles,seed,dateline,injection_accepted,deadlock_panic,windows,min_window_throughput,last_window_throughput
+Mesh_XY,uniform_random,0.95,200000000.0,2013630.0,2013638.0,35062.55606221179,12.759272023975953,35049.796790187815,2.509563801563141,ok,0.629261875,4,200000,5000,3,False,0.629259375,False,10,0.628159375,0.629875
+Ring,uniform_random,0.95,40000000.0,0.0,0.0,,,,,fail,0.0,4,200000,5000,3,False,0.0,True,2,0.0,0.0
+Torus,uniform_random,0.95,200000000.0,2066600.0,2066583.0,21095.5768169002,9.321499789923429,21086.255317110506,1.999739223396302,ok,0.6458071875,4,200000,5000,3,False,0.6458125,False,10,0.0,0.0

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Authors: Steve Cho and Kushal Agrawal
+# 18-755 Networks in the Real World, Fall 2026, Carnegie Mellon University
+#
+# macOS only, optional. Use as the C++ compiler when building gem5:
+#   CXX=$PWD/../tools/clang++-sdk scons ...   (run from inside gem5/)
+# Not needed on Linux or on Macs where plain clang++ already builds gem5.
+#
+# Workaround: a stale /Library/Developer/CommandLineTools/usr/include/c++/v1
+# shadows the SDK's libc++ headers. Point clang++ at the SDK copy instead.
+exec /usr/bin/clang++ -nostdinc++ -isystem "$(xcrun --show-sdk-path)/usr/include/c++/v1" "$@"

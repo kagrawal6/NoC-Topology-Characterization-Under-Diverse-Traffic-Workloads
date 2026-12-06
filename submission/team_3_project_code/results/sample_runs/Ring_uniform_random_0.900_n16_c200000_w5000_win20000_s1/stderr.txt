@@ -1,0 +1,39 @@
+ted.
+src/base/statistics.hh:279: warn: One of the stats is a legacy stat. Legacy stat is a stat that does not belong to any statistics::Group. Legacy stat is deprecated.
+src/base/statistics.hh:279: warn: One of the stats is a legacy stat. Legacy stat is a stat that does not belong to any statistics::Group. Legacy stat is deprecated.
+src/mem/ruby/network/garnet/GarnetNetwork.cc:107: info: Garnet version 3.0
+src/mem/ruby/system/Sequencer.cc:709: warn: Replacement policy updates recently became the responsibility of SLICC state machines. Make sure to setMRU() near callbacks in .sm files!
+src/mem/ruby/network/garnet/NetworkInterface.cc:487: panic: panic condition vc_busy_counter[vnet] > m_deadlock_threshold occurred: system.ruby.network.netifs07: Possible network deadlock in vnet: 0 at time: 50028000 
+Memory Usage: 429683872 KBytes
+Program aborted at tick 50028000
+--- BEGIN LIBC BACKTRACE ---
+0   gem5.opt                            0x0000000102ffe29c _ZN4gem515print_backtraceEv + 44
+1   gem5.opt                            0x0000000103011a00 _ZN4gem512abortHandlerEi + 68
+2   libsystem_platform.dylib            0x000000018e1af744 _sigtramp + 56
+3   libsystem_pthread.dylib             0x000000018e1a58d8 pthread_kill + 296
+4   libsystem_c.dylib                   0x000000018e0ac644 abort + 148
+5   gem5.opt                            0x0000000102b50af4 _ZN4gem55linux8onUDelayEPNS_13ThreadContextEyyy + 0
+6   gem5.opt                            0x0000000103466b64 _ZN4gem54ruby6garnet16NetworkInterface11calculateVCEi + 396
+7   gem5.opt                            0x00000001034652ec _ZN4gem54ruby6garnet16NetworkInterface16flitisizeMessageENSt3__110shared_ptrINS0_7MessageEEEi + 520
+8   gem5.opt                            0x00000001034643ac _ZN4gem54ruby6garnet16NetworkInterface6wakeupEv + 628
+9   gem5.opt                            0x0000000103509eb8 _ZN4gem54ruby8Consumer19processCurrentEventEv + 252
+10  gem5.opt                            0x000000010300a558 _ZN4gem510EventQueue10serviceOneEv + 244
+11  gem5.opt                            0x0000000103024e24 _ZN4gem59doSimLoopEPNS_10EventQueueE + 280
+12  gem5.opt                            0x0000000103024828 _ZN4gem58simulateEy + 496
+13  gem5.opt                            0x0000000102bdcf90 _ZZN8pybind1112cpp_function10initializeIRPFPN4gem522GlobalSimLoopExitEventEyES4_JyEJNS_4nameENS_5scopeENS_7siblingENS_5arg_vEEEEvOT_PFT0_DpT1_EDpRKT2_ENKUlRNS_6detail13function_callEE_clESP_ + 88
+14  gem5.opt                            0x0000000102bdcf2c _ZZN8pybind1112cpp_function10initializeIRPFPN4gem522GlobalSimLoopExitEventEyES4_JyEJNS_4nameENS_5scopeENS_7siblingENS_5arg_vEEEEvOT_PFT0_DpT1_EDpRKT2_ENUlRNS_6detail13function_callEE_8__invokeESP_ + 24
+15  gem5.opt                            0x0000000102b72d0c _ZN8pybind1112cpp_function10dispatcherEP7_objectS2_S2_ + 4056
+16  Python                              0x0000000105a7171c cfunction_call + 72
+17  Python                              0x0000000105a09e18 _PyObject_Call + 116
+18  Python                              0x0000000105b3a13c _PyEval_EvalFrameDefault + 15820
+19  Python                              0x0000000105b35e3c PyEval_EvalCode + 248
+20  Python                              0x0000000105b30eb0 builtin_exec + 376
+21  Python                              0x0000000105a09cec PyObject_Vectorcall + 88
+22  Python                              0x0000000105b38c68 _PyEval_EvalFrameDefault + 10488
+23  Python                              0x0000000105b36030 _PyEval_Vector + 264
+24  gem5.opt                            0x0000000102bc8b58 _ZNK8pybind116detail10object_apiINS0_8accessorINS0_17accessor_policies8str_attrEEEEclILNS_19return_value_policyE1EJEEENS_6objectEDpOT0_ + 68
+25  gem5.opt                            0x0000000103013de8 main + 284
+26  dyld                                0x000000018dde7e00 start + 6992
+--- END LIBC BACKTRACE ---
+For more info on how to address this issue, please visit https://www.gem5.org/documentation/general_docs/common-errors/ 
+

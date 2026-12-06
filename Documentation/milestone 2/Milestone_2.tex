@@ -1,34 +1,19 @@
 \documentclass[conference]{IEEEtran}
 \IEEEoverridecommandlockouts
-% The preceding line is only needed to identify funding in the first footnote.
-% If that is unneeded, please comment it out.
 
 \usepackage{cite}
 \usepackage{amsmath,amssymb,amsfonts}
-\usepackage{algorithmic}
 \usepackage{graphicx}
 \usepackage{textcomp}
 \usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
 
-\graphicspath{{../../figures/}{../Latex_files/Milestone_1/figures/}{figures/}}
-
-\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
-    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
-
-% ---------------------------------------------------------------------------
-% Drafting helpers. Everything in red is a placeholder; delete before submitting.
-% Final report: due Mon 12/7/26, 11:59pm. Max 10 pages, IEEE conference format.
-% Plan and numbers: Documentation/Milestone_2.md
-% ---------------------------------------------------------------------------
-\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
-\newenvironment{outline}{\color{red}\begin{itemize}}{\end{itemize}}
-\newcommand{\figplaceholder}[2]{%
-  \fbox{\parbox[c][#2][c]{0.95\linewidth}{\centering\color{red}\small #1}}}
+\graphicspath{{../../figures/}}
 
 \begin{document}
 
-\title{NoC Topology Characterization Under Diverse Traffic Workloads
-}
+\title{NoC Topology Characterization Under Diverse Traffic Workloads}
 
 \author{
 \IEEEauthorblockN{Steve Cho}
@@ -52,23 +37,21 @@ kushalag@andrew.cmu.edu
 
 % ===========================================================================
 \begin{abstract}
-% ~150 words: overview of the project, approach, results. Past tense.
-\todo{About 150 words, one or two sentences per slot.}
-\begin{outline}
-  \item \textbf{Problem:} on-chip communication limits multicore
-  performance; which structural properties of a Network-on-Chip
-  topology determine its latency and throughput?
-  \item \textbf{Approach:} model Mesh, Torus, Ring, and Tree as graphs;
-  predict low-load latency from hop count and saturation from link load
-  under the routing the hardware actually uses; validate against
-  cycle-accurate gem5/Garnet simulation (\todo{N} runs, 8 traffic patterns).
-  \item \textbf{Key result:} routing-aware link load predicts saturation
-  with mean absolute error \todo{0.08 / final} versus \todo{0.17} for
-  edge betweenness and \todo{0.35} for the average-path-length bound.
-  \item \textbf{Where graphs fail:} endpoint injection limit, router
-  contention, deadlock (exposed by the channel dependency graph).
-  \item \textbf{Real chips:} \todo{one sentence on Intel mesh / TPU torus / GPU traffic}.
-\end{outline}
+Comparing Network-on-Chip (NoC) topologies usually requires slow,
+cycle-accurate simulation. We asked how much of a NoC's performance its graph
+can predict, and where the graph stops being enough. We compared graph
+predictions for 16-core Mesh, Torus, Ring, and Tree networks with 15,645
+gem5/Garnet runs over eight synthetic traffic patterns. Link load under the
+hardware's actual routing predicted saturation throughput with a mean absolute
+error of 0.078 packets/node/cycle, versus 0.174 for traffic-weighted edge
+betweenness and 0.356 for an average-path-length bound. Adding a measured
+endpoint injection limit reduced the error to 0.027. With wire delays, routed
+paths predicted zero-load latency within 0.02 cycles on average and showed a
+folded Torus losing to a Mesh on five of eight patterns. In stress tests, a
+channel dependency graph separated the four deadlocking cells from 13 that
+never deadlocked, and dateline virtual channels removed all observed deadlocks
+in seven of eight affected configurations. Router contention remained the
+largest unmodeled error.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -78,355 +61,925 @@ deadlock, gem5, Garnet
 
 % ===========================================================================
 \section{Introduction and Motivation}
-% ~0.75 page. Big picture, informal problem, objectives, novelty,
-% motivation and impact. Can reuse and tighten Milestone 1 Sec. I.
 
-\todo{Big picture (reuse Milestone 1 intro, tightened).}
-\begin{outline}
-  \item Multicore chips, GPUs, and accelerators connect cores, caches,
-  and memory controllers through a Network-on-Chip; as core counts
-  grow, communication becomes a first-order bottleneck.
-  \item The topology (how routers are wired) fixes path lengths and
-  where traffic concentrates; no single topology is best for every
-  traffic pattern.
-\end{outline}
+A Network-on-Chip (NoC) connects the cores, caches, and memory controllers of a
+multicore processor or accelerator. As the number of compute units grows,
+on-chip communication can become a major limit on latency and throughput. The
+NoC topology, meaning how the routers are wired together, decides how packets
+travel and where traffic concentrates. Commercial designs show that this choice
+matters. Intel's Skylake-SP Xeon processors connect up to 28 cores with a 2D
+mesh~\cite{tam18}. Earlier Xeons used a ring, and Intel moved to the mesh
+because the ring's latency grew and its bandwidth per core shrank as cores were
+added~\cite{intel17}. At a much larger scale, Google's TPU v4 connects 4,096
+chips in a reconfigurable 3D torus~\cite{jouppi23}. The TPU v4 torus links
+chips, not cores on one die, so it is an inter-chip network rather than an
+on-chip network like ours. It still faces the same topology trade-offs: its
+wrap-around links double bisection bandwidth compared with a mesh-like layout,
+and in the previous generation some wrap-around links were long enough that
+they had to be optical~\cite{jouppi23}.
 
-\todo{Informal problem statement.}
-\begin{outline}
-  \item Can we predict a topology's latency and throughput from its
-  graph alone, before running a cycle-accurate simulation? Which graph
-  properties matter, and when does the graph stop being enough?
-\end{outline}
+Comparing topologies usually requires cycle-accurate simulation. One design
+study needs thousands of runs across topologies, traffic patterns, and
+injection rates, and each run gets more expensive as the network grows. A NoC,
+however, is also a graph: routers are nodes and wires are edges. This raises a
+network-science question. How well can a NoC's latency and throughput be
+predicted from its graph, which graph properties matter, and when is the graph
+not enough? Standard metrics such as average path length, bisection width, and
+edge betweenness are natural candidates. They either ignore routing or assume
+that traffic spreads evenly over all shortest paths. Many on-chip routers
+instead send each packet along one path chosen by a deterministic routing
+function, such as dimension-order (XY) routing on a mesh~\cite{ocn}.
 
-\todo{Objectives and what is novel.}
-\begin{outline}
-  \item Standard network-science metrics (average path length,
-  bisection, betweenness) assume traffic spreads over all shortest
-  paths or is routed optimally; on-chip routers use one deterministic
-  path. We compute link load under the actual routing function.
-  \item Head-to-head comparison of graph predictors against gem5/Garnet
-  on 4 topologies $\times$ 8 traffic patterns.
-  \item A map of where any topology-graph model fails, and a derived
-  graph (channel dependency graph) that captures deadlock.
-\end{outline}
+In this project we computed the load on each link under the routing the
+hardware actually uses, and tested this prediction against the standard graph
+metrics. We built 16-core Mesh, Torus, Ring, and Tree topologies, both as
+graphs and in the gem5 simulator~\cite{b3} with its Garnet network
+model~\cite{b4}, and compared predictions with simulation across eight
+synthetic traffic patterns. We then asked where a topology-level model fails,
+and whether a derived graph, the channel dependency graph, can capture what the
+topology graph misses. Our contributions are:
+\begin{itemize}
+  \item A routing-aware link-load model of zero-load latency and saturation
+  throughput, extended with a measured endpoint injection limit and
+  wire-dependent link latency, and validated against gem5/Garnet.
+  \item A comparison with three network-science baselines on the same
+  simulations. Routing awareness alone cut the mean saturation error by about
+  2.2$\times$ relative to the best baseline (betweenness); with the endpoint
+  limit added, the reduction was about 6.4$\times$.
+  \item A wire-length experiment showing that the Torus's hop-count advantage
+  over the Mesh mostly disappears once its long links cost more cycles.
+  \item Deadlock prediction with the channel dependency graph, checked in
+  stress tests, and a small gem5 patch that adds dateline virtual channels to
+  Garnet.
+  \item A quantitative look at what remains unmodeled: router contention
+  inside the network.
+\end{itemize}
 
-\todo{Motivation and impact.}
-\begin{outline}
-  \item Cheap, interpretable early design-space screening: name the
-  bottleneck link in milliseconds instead of hours of simulation.
-  \item Explains real design choices (Intel ring $\rightarrow$ mesh,
-  TPU torus, GPU many-to-few traffic).
-\end{outline}
-
-\todo{Contributions list (3 bullets) and one-sentence paper roadmap.}
+Section~\ref{sec:prior} reviews prior work,
+Section~\ref{sec:approach} describes our approach, Section~\ref{sec:results}
+presents results, and Sections~\ref{sec:conclusion}
+and~\ref{sec:contrib} conclude.
 
 % ===========================================================================
-\section{Previous Work}
-% ~0.75--1 page. At least 5 references (2-person team). Write 2--3
-% coherent paragraphs, NOT a list. End with how our work differs.
+\section{Prior Work}
+\label{sec:prior}
 
-\todo{Paragraph 1: topology and traffic studies of on-chip networks.}
-\begin{outline}
-  \item Bakhoda et al.\ \cite{b1}: GPU many-to-few-to-many traffic
-  creates hotspots at memory controllers on a 2D mesh.
-  \item Pande et al.\ \cite{b2}: throughput, latency, and energy across
-  NoC topologies under varying traffic.
-  \item Textbook foundations: channel load and zero-load latency
-  \cite{b5}; router microarchitecture \cite{ocn}.
-\end{outline}
+Previous work has shown that no single on-chip topology is best and that the
+choice depends on the traffic. Pande et al.~\cite{b2} compared several NoC
+architectures and found that under uniform traffic the more highly connected
+ones had the highest throughput, while localized traffic helped the less
+connected ones, such as the mesh and folded torus, much more. Bakhoda et
+al.~\cite{b1} showed that in a GPU-style accelerator most traffic goes to a
+few memory controllers, which makes the links next to them the bottleneck of a
+2D mesh. These results came from detailed simulation or hardware, which is
+expensive. A cheaper approach is the textbook one: zero-load latency from the
+average hop count, and saturation throughput from the load on the busiest link
+(channel)~\cite{b5}. The busiest link, however, depends on how traffic is
+spread over the links, and different graph models spread it differently.
 
-\todo{Paragraph 2: graph-theoretic and network-science analysis of interconnects (closest to our core claim).}
-\begin{outline}
-  \item Average-path-length throughput bound \cite{singla14}; cut
-  metrics such as bisection bandwidth can mislead \cite{jyothi16}. Both
-  assume optimal routing.
-  \item Small-world NoC design via long-range links
-  \cite{ogras06,chang12}: average path length as the design objective.
-  \item Traffic-weighted edge betweenness as a NoC congestion proxy
-  \cite{maqsood}: closest prior work; assumes an even split over all
-  shortest paths.
-\end{outline}
+Network-science metrics have also been used to reason about interconnect
+throughput. For uniform traffic in data-center networks, Singla et
+al.~\cite{singla14} bounded throughput by the total link capacity divided by
+the number of flows times the average shortest-path length, since every hop
+uses capacity on one link. With the same intuition, Ogras and
+Marculescu~\cite{ogras06} added a few long-range links to a mesh NoC and
+raised the critical traffic load at which the network moves from a free to a
+congested state. Bisection width counts the links that cross a cut splitting
+the network in half. Because it looks at one cut, a network can have a wide
+bisection and still saturate early on another link, and Jyothi et
+al.~\cite{jyothi16} showed that cut-based metrics can lead to wrong
+conclusions about throughput. Maqsood et al.~\cite{maqsood} used edge
+betweenness weighted by communication volume to find congestion-prone NoC
+links for core mapping. Their simulated NoC uses XY routing, but their metric
+divides each flow over all shortest paths. This even split is what our
+betweenness baseline assumes; path-length and cut bounds assume ideal routing.
 
-\todo{Paragraph 3: analytical and learned performance models, then positioning.}
-\begin{outline}
-  \item Queueing models with deterministic routing
-  \cite{ogras10,kiasari13}; survey \cite{kiasari13survey}; traffic is
-  non-stationary in practice \cite{bogdan09}.
-  \item Learned predictors: SVR \cite{qian16}, graph neural networks
-  \cite{graphnoc}; need training data per design.
-  \item \textbf{How we differ:} a parameter-free graph quantity
-  (channel load under the real routing function \cite{towles02})
-  compared directly against routing-agnostic graph metrics on
-  cycle-accurate simulation, plus a failure map including deadlock via
-  the channel dependency graph \cite{b6}. Do \emph{not} claim to be the
-  first routing-aware model (see \cite{ogras10,kiasari13}).
-  \item Draft paragraph: \texttt{Documentation/Milestone\_2.md}, Sec.~8.3.
-\end{outline}
+Models that do include routing are more detailed. Ogras et al.~\cite{ogras10}
+and Kiasari et al.~\cite{kiasari13} model each router channel as a queue under
+deterministic routing and predict latency as load rises. They need
+router-level inputs such as packet service times, buffer sizes, or contention
+probabilities between input channels.
+SVR-NoC~\cite{qian16} adds queueing-based features to a support vector
+regression model trained on simulation data. Towles and Dally~\cite{towles02}
+defined channel load under an oblivious routing function and used it to bound
+worst-case throughput. Our model uses the same channel-load quantity, but for
+specific traffic patterns rather than the worst case, and needs only the
+topology, routing function, traffic matrix, VC count, and link latencies. It
+gives throughput bounds and zero-load latency, not the latency curves of the
+queueing and learned models, but it also needs none of their router-level
+parameters or training data. We did not implement those models, so we
+compare with them only in scope and inputs. What our work adds is (1) a
+direct comparison of routing-aware load with routing-agnostic network-science
+metrics on the same cycle-accurate simulations, which measures how much of
+their error comes from ignoring routing, (2) a deadlock check on a derived
+graph, the channel dependency graph~\cite{b6}, validated in long stress tests,
+and (3) measurements of where a topology-level model stops working.
 
 % ===========================================================================
 \section{Approach}
-% ~2--2.5 pages. Problem formulation, methodology, assumptions, simple
-% examples. Much of Milestone 1 Sec. III can be reused.
+\label{sec:approach}
+
+\subsection{Terminology}
+
+Each core attaches to a router through a network interface (NI), which turns
+requests into packets and injects them. A packet is split into flits
+(flow-control units); all our packets are one flit long. Each router port has
+several virtual channels (VCs), separate buffer queues that share one physical
+link. A VC can take a new flit only after the downstream router returns a
+credit for the previous one~\cite{ocn}. The offered load $\lambda$ is the rate
+at which every core tries to inject, in packets per node per cycle. A network
+saturates when it can no longer deliver what is offered; the saturation
+throughput $\Theta$ is the offered load where this begins. In simulation we
+estimate it on a discrete rate grid (Section~\ref{sec:setup}). The zero-load
+latency $T_0$ is the latency in a nearly empty network. XY routing sends a
+packet first along X and then along Y. Router contention is the delay when
+several input ports want the same output port in the same cycle. A deadlock is
+a cycle of packets, each waiting for a buffer held by the next.
 
 \subsection{Problem Formulation}
-\todo{Define inputs and outputs.}
-\begin{outline}
-  \item Inputs: topology graph $G=(V,E)$ (routers, directed links),
-  routing function $R$ (path(s) for each source--destination pair),
-  traffic matrix $T$ (pattern), injection rate $\lambda$.
-  \item Outputs: zero-load latency $T_0$; saturation throughput
-  $\Theta$; deadlock-freedom.
-  \item Goal: predict outputs from $(G, R, T)$ alone and compare to
-  gem5/Garnet.
-\end{outline}
+
+The topology is an undirected graph $G=(V,E)$ whose nodes are routers and
+whose edges are links. Each link gives two directed channels, forming the set
+$C$. The routing function $R$ gives, for each source--destination pair
+$(s,d)$, the router paths a packet can take and their probabilities, and so
+$P_{sd}(c)$, the fraction of $s\to d$ traffic that crosses channel $c$. The
+traffic matrix $T$ gives $T_{sd}$, the fraction of core $s$'s packets sent to
+$d$. Our goal was to predict $T_0$, $\Theta$, and whether the network can
+deadlock from $(G,R,T)$ plus a few design parameters an architect already
+knows. We compared five levels of modeling: topology-only ($G$ alone, e.g.,
+diameter, bisection width, algebraic connectivity $\lambda_2$); traffic-aware
+($G$ and $T$, with ideal or evenly split routing); routing-aware ($G$, $T$,
+and $R$); routing-aware plus two hardware parameters (VC count and link
+latencies); and full cycle-accurate simulation, our ground truth.
 
 \subsection{Network Construction}
-\todo{Reuse Milestone 1 ``Nodes and links'' and ``Topologies''. Mention
-we implemented Torus, Ring, Tree for gem5. If 64-core runs are done, add sizes.}
+
+We built four 16-core topologies (Fig.~\ref{fig:topologies},
+Table~\ref{tab:graph}). The Mesh and Torus are $4\times4$ grids; the Torus adds
+wrap-around links in each row and column. The Ring connects 16 routers in a
+cycle. The Tree is a binary tree whose 16 leaves hold the cores and whose 15
+internal routers only forward traffic. gem5 includes the Mesh; we wrote the
+Ring, Torus, and Tree topology files, plus two Torus layouts with longer links
+(Section~\ref{sec:latmodel}). We computed graph metrics with
+NetworkX~\cite{b7}. Uniform traffic in Garnet also picks the source as a
+destination, and those packets take zero hops (Section~\ref{sec:traffic}), so
+its average hop count is the Table~\ref{tab:graph} value times $15/16$ (2.5 on
+the Mesh).
 
 \begin{figure*}[!t]
   \centering
-  \includegraphics[width=\textwidth]{networks.png}
-  \caption{The four 16-core topologies as graphs. Orange nodes are
-  routers with an attached core; grey squares are forwarding-only
-  routers. Link color shows normalized edge betweenness.
-  \todo{Update caption if the figure changes.}}
-  \label{fig:networks}
+  \includegraphics[width=\textwidth]{report/topologies.pdf}
+  \caption{The four 16-core topologies as graphs. Orange circles are routers
+  with an attached core; grey squares are forwarding-only routers. Link color
+  is normalized edge betweenness, which is highest at the top of the Tree. $D$
+  is the diameter in hops, $\bar H$ the average hop count over distinct core
+  pairs, and bisection the number of bidirectional links cut by the narrowest
+  balanced split.}
+  \label{fig:topologies}
 \end{figure*}
 
 \begin{table}[!t]
   \caption{Structural properties of the 16-core topologies}
   \label{tab:graph}
   \centering
-  \begin{tabular}{lcccc}
-    \hline
+  \footnotesize
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
     & \textbf{Mesh} & \textbf{Torus} & \textbf{Ring} & \textbf{Tree} \\
-    \hline
+    \midrule
     Routers                 & 16   & 16   & 16   & 31   \\
     Links                   & 24   & 32   & 16   & 30   \\
     Router degree           & 2--4 & 4    & 2    & 1--3 \\
     Diameter (hops)         & 6    & 4    & 8    & 8    \\
     Avg.\ hops (core pairs) & 2.67 & 2.13 & 4.27 & 6.53 \\
     Bisection width (links) & 4    & 8    & 2    & 1    \\
-    \hline
+    \bottomrule
   \end{tabular}
-  % TODO: optionally add algebraic connectivity (lambda_2) and max edge
-  % betweenness rows if used in the RQ3 correlation analysis.
 \end{table}
 
 \subsection{Routing and Traffic}
-\todo{Reuse Milestone 1 ``Routing'' and ``Input data''. Add: Garnet
-table routing with link weights (X = 1, Y = 2) produces XY routing on
-Mesh and Torus; ties broken randomly.}
+\label{sec:traffic}
 
-\subsection{Graph-Based Predictors}
-\todo{Low load: zero-load latency model (Milestone 1 Eq.~1), and the
-wire-length-weighted version (shortest paths with per-link latency
-proportional to physical length).}
+Garnet's default table routing picks, at each router, an output link on a
+minimum-weight path to the destination, preferring the lowest-weight link and
+choosing randomly among ties. With X links of weight 1 and Y links of weight 2,
+this gives XY routing on the Mesh and the Torus. On the Torus, a destination
+two hops away in one dimension can be reached either way around the ring; the
+Ring has the same tie for destinations eight hops away. Garnet picks one
+direction at random for each packet, and our model splits such flows 50/50.
+The Tree has one path between any two cores.
 
-\todo{High load: routing-aware channel load (Milestone 1 Eq.~2) and the
-endpoint cap $\min(\Theta^{*}, \Theta_{\mathrm{NI}})$ if Phase~1
-confirms it.}
+We used Garnet's eight synthetic traffic patterns. Uniform random picks any of
+the 16 cores (including the source) as the destination. The other seven are
+permutations, where each core always sends to the same destination. For the
+core at grid position $(x,y)$ with 4-bit index $b_3b_2b_1b_0$: transpose sends
+to $(y,x)$, bit-complement to $(3-x,3-y)$, bit-reverse to $b_0b_1b_2b_3$,
+bit-rotation to $b_0b_3b_2b_1$, shuffle to $b_2b_1b_0b_3$, neighbor to
+$(x+1,y)$, and tornado to $(x+1,y)$ as well, since tornado's offset $k/2-1$
+equals 1 when $k=4$, so we drop tornado from error averages. Neighbor and
+tornado wrap within a row, so the core at $x=3$ sends to $x=0$. A packet a core
+sends to itself (for example, from the four diagonal cores under transpose)
+still goes through its NI and local router, but crosses no router-to-router
+link, so it counts as zero hops and adds no channel load. The core numbering
+is the same on every topology.
 
-\todo{Baselines (one sentence each + formula): average-path-length
-bound \cite{singla14}, bisection bound, betweenness / even split over
-all shortest paths \cite{maqsood}.}
+\subsection{Low-Load Latency}
+\label{sec:latmodel}
 
-\todo{Worked example (keep it short): Mesh transpose. XY routing sends
-all of a row's traffic down one column, giving $\Theta^{*}=0.33$;
-spreading over all shortest paths gives $0.77$; gem5 measures $0.35$.
-Optional small figure: XY paths vs.\ all shortest paths on the
-$4\times4$ mesh.}
+At low load a packet's latency is the sum of its per-hop delays plus a fixed
+cost at the two ends. With router delay $t_r$ and link delay $t_\ell$, the
+simplest model is
+\begin{equation}
+  T_0 = \bar H\,(t_r + t_\ell) + T_{\mathrm{NI}},
+  \label{eq:t0}
+\end{equation}
+where $\bar H$ is the traffic-weighted average hop count and $T_{\mathrm{NI}}$
+covers the NI and the links to and from it. Real wires are not all one cycle
+long, so we also used a wire-aware version that sums delays along the routed
+paths:
+\begin{equation}
+  T_0 = T_{\mathrm{NI}} + \frac{1}{N}\sum_{s,d} T_{sd} \sum_{c \in C}
+  P_{sd}(c)\,(t_r + L_c),
+  \label{eq:t0wire}
+\end{equation}
+where $L_c$ is the latency of channel $c$ in cycles and $N=16$. We fixed
+$t_r=1$ and calibrated $T_{\mathrm{NI}}=5.03$ cycles once on the 32
+cells (topology--pattern pairs) with 1-cycle links, then used it unchanged for
+the longer-wire layouts.
+
+To test wire length, we laid the Torus out in two ways. In the unfolded
+layout, the routers sit on the same grid as the Mesh, so each wrap-around link
+spans three tiles and takes 3 cycles. In the folded layout, used in practice to
+even out wire lengths, rows and columns are interleaved so that every link
+spans two tiles and takes 2 cycles. Mesh links span one tile and take 1 cycle.
+We compared three latency predictors: hop count only
+(Eq.~\ref{eq:t0}), the lowest-latency path for every packet (wire-aware but
+routing-agnostic), and Eq.~\ref{eq:t0wire} along the routed paths.
+
+\subsection{Saturation Throughput}
+
+When every core injects one packet per cycle, the load on channel $c$ is
+\begin{equation}
+  \gamma_c = \sum_{s,d} T_{sd}\,P_{sd}(c).
+  \label{eq:load}
+\end{equation}
+A channel carries at most one flit per cycle, so the busiest channel saturates
+first~\cite{b5,towles02}. The predicted saturation throughput is
+\begin{equation}
+  \Theta^* = \min\Bigl(1,\ \frac{1}{\max_c \gamma_c}\Bigr).
+  \label{eq:theta}
+\end{equation}
+For example, a channel with $\gamma_c=3$ carries three flows, so each core can
+inject at most $1/3$ packet per cycle.
+
+In Garnet two hardware limits can bind before the busiest link does. With
+1-flit packets and $V$ VCs, a sender can reuse a VC only after its credit comes
+back. An NI whose link to its router takes $L_{\mathrm{NI}}$ cycles therefore
+injects at most $V/(2L_{\mathrm{NI}}+3)$ packets per cycle, and a
+router-to-router link of latency $L$ carries at most $V/(2L+2)$ flits per
+cycle. We measured both formulas in Garnet (Section~\ref{sec:rq3}) rather than
+deriving them from the source code. With
+$\Theta_{\mathrm{NI}} = \min(1, V/(2L_{\mathrm{NI}}+3))$ and channel capacity
+$b_c = \min(1, V/(2L_c+2))$, the endpoint-capped model is
+\begin{equation}
+  \Theta_{\mathrm{cap}} = \min\Bigl(\Theta_{\mathrm{NI}},\
+  \min_c \frac{b_c}{\gamma_c}\Bigr).
+  \label{eq:cap}
+\end{equation}
+NI links take 1 cycle in all our experiments, including the wire layouts,
+which lengthen only router-to-router links, so $\Theta_{\mathrm{NI}} =
+\min(1, V/5)$. With $V=4$ and 1-cycle links, Eq.~\ref{eq:cap} is simply
+$\min(\Theta^*, 0.8)$. It has no fitted parameters, but it is not
+parameter-free: it uses the VC count, the link latencies, and the two measured
+formulas.
+
+\subsection{Baselines}
+
+We compared our model with three traffic-aware baselines, all capped at 1:
+\begin{itemize}
+  \item \textbf{Path-length bound}, adapted from Singla et
+  al.~\cite{singla14}: total directed link capacity $|C|$ divided by
+  $N\bar H_T$, where $\bar H_T$ is the traffic-weighted average shortest-path
+  length. Singla et al.\ proved it for uniform traffic; we applied it to every
+  pattern.
+  \item \textbf{Bisection bound}: links per direction crossing a balanced cut,
+  divided by the traffic crossing it per direction, minimized over the
+  standard cuts (the two grid halvings on Mesh and Torus, all eight diameters
+  on the Ring, and the root on the Tree).
+  \item \textbf{Betweenness}: Eq.~\ref{eq:load}--\ref{eq:theta} with
+  $P_{sd}(c)$ set to the fraction of shortest $s\to d$ paths that use $c$.
+  This is traffic-weighted edge betweenness, as in~\cite{maqsood}, turned into
+  a throughput prediction.
+\end{itemize}
+On the Ring and the Tree, Garnet's routing already uses all shortest paths
+(with the Ring's ties split evenly), so betweenness and our routed model give
+the same prediction there. All differences between them come from the Mesh
+and the Torus, where many shortest paths exist but XY routing uses one.
+
+\subsection{Worked Example: The Shared Link in Mesh Transpose}
+\label{sec:example}
+
+Fig.~\ref{fig:transpose} shows why routing matters. Core $i$ sits at
+$(i \bmod 4, \lfloor i/4 \rfloor)$, and transpose sends $(x,y)$ to $(y,x)$.
+Under XY routing, cores 1, 2, and 3 on the bottom row all travel west first,
+to column 0, and then north to cores 4, 8, and 12. All three flows share the
+channel from core 1 to core 0 and then the channel from core 0 to core 4, so
+both carry $\gamma=3$ and $\Theta^*=1/3$. The top-right corner is symmetric.
+Under an even split over shortest paths, the same flows spread over many
+staircase paths. The busiest channels move to the center of the grid, for
+example from core 5 to core 6, with a load of only 1.3, which predicts 0.77.
+gem5 measured 0.35. The topology, the traffic, and the path lengths are the
+same in both cases; only the assumed routing differs, and it changes the
+prediction by more than 2$\times$.
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{report/transpose.pdf}
+  \caption{Link loads for transpose traffic on the $4\times4$ Mesh when every
+  core injects one packet per cycle. Each segment shows the load of its busier
+  direction; darker and thicker means more load. Grey nodes send to
+  themselves. Left: Garnet's XY routing puts three flows on the links next to
+  cores 0 and 15. Right: an even split over all shortest paths (betweenness)
+  spreads the same flows, so the busiest load is 1.3. gem5 saturates at 0.35,
+  close to the XY prediction.}
+  \label{fig:transpose}
+\end{figure}
 
 \subsection{Deadlock and the Channel Dependency Graph}
-\todo{Define the channel dependency graph (nodes = directed links; edge
-$a \rightarrow b$ if a routed path uses $a$ then $b$). Acyclic implies
-deadlock-free \cite{b6}. Expected: Mesh XY and Tree acyclic; Ring and
-Torus cyclic. If dateline virtual channels are implemented, describe
-them here.}
 
-\subsection{Assumptions}
-\todo{Reuse Milestone 1 assumptions list; update: link latency now
-varies in the wire-length experiment; packet size (1 flit, or 5 if
-multi-flit runs are done); same traffic mapping on every topology.}
+The topology graph cannot show deadlock, because deadlock depends on which
+channels a packet holds while it waits for the next one. The channel
+dependency graph (CDG) captures this~\cite{b6}. Its nodes are directed
+channels, and it has an edge $a\to b$ if some packet can hold channel $a$ and
+request channel $b$ next. Dally and Seitz showed that an acyclic CDG
+guarantees deadlock freedom~\cite{b6}. A cycle in the CDG makes deadlock
+possible but does not guarantee it, so we treated cyclic CDGs as at risk and
+tested them. We built one CDG per topology and pattern from every path
+Garnet's routing can give each flow. With XY routing on the Mesh, a packet
+never turns from Y back to X, so the CDG has no cycle. On the Tree, every path
+goes up and then down, which is also acyclic. On the Ring and the Torus, a
+cycle appears when the routed paths chain all the way around a ring.
+
+\subsection{Dateline Virtual Channels}
+
+A standard way to break these cycles is the dateline~\cite{b5}. Each ring (the
+Ring itself, and each row and column of the Torus) gets one dateline link: the
+link between routers 15 and 0 on the Ring, and the wrap-around link of each
+Torus row and column. The VCs of each port are split into two classes. A
+packet uses class 0 until it crosses the dateline, and class 1 on the dateline
+link and on every later link in the same dimension. It returns to class 0 when
+it turns from X to Y. Class 0 never crosses the dateline and class 1 never
+reaches it again, so the CDG whose nodes are (channel, class) pairs is
+acyclic.
+
+Garnet has no VC classes, so we patched it (93 added and 13 removed lines in 8
+files). Links carry their dimension and a dateline flag, the routing
+information on each packet carries its class, and the output units allocate
+only VCs of the packet's class. The classes apply only to router-to-router
+links; the NI may still inject into any VC, so $\Theta_{\mathrm{NI}}$ is
+unchanged. The patch is off unless a flag is set, and it requires an even
+number of VCs. To check that it changes nothing else, we reran 219 earlier
+runs on the patched simulator with the flag off, including a rare Torus
+deadlock. Every output column matched the recorded results exactly.
 
 \subsection{Research Questions}
-\begin{outline}
-  \item \textbf{RQ1 (low load):} Does average hop count predict
-  zero-load latency (calibration), and does it still rank topologies
-  correctly when link delay follows physical wire length?
-  \item \textbf{RQ2 (high load):} How accurately does routing-aware
-  channel load predict saturation, compared with routing-agnostic graph
-  metrics (path length, bisection, betweenness)?
-  \item \textbf{RQ3 (where graphs fail):} Which limits are invisible to
-  the topology graph (endpoint injection, router contention, deadlock),
-  which derived graph exposes them, and how do they map to commercial
-  designs?
-\end{outline}
+
+\textbf{RQ1 (low load):} Does the routed hop count predict zero-load latency,
+and does the Torus keep its advantage when link delay follows wire length?
+Method: compare Eq.~\ref{eq:t0}, lowest-latency paths, and Eq.~\ref{eq:t0wire}
+with gem5 on the two Torus layouts.
+\textbf{RQ2 (high load):} How accurately does routing-aware channel load
+predict saturation, compared with the three baselines? Method: mean absolute
+error (MAE) and rank correlation against gem5.
+\textbf{RQ3 (where the graph fails):} Which limits does the topology-level
+model miss, and can hardware parameters or a derived graph capture them?
+Method: (a) sweep the VC count on neighbor traffic, where no channel carries
+more than one flow, to isolate the endpoint limit; (b) remove that limit with 16 VCs and measure the
+remaining gap to $\Theta^*$; (c) compare CDG cycles with
+deadlocks in long stress tests; (d) repeat them with dateline VCs.
 
 % ===========================================================================
 \section{Experimental Setup and Results}
-% ~3--3.5 pages. Main results with tables/plots; real-world significance;
-% limitations and possible solutions.
+\label{sec:results}
 
 \subsection{Experimental Setup}
-\todo{gem5 version and build; Garnet parameters (1-cycle routers and
-links, \todo{4} VCs, 1-flit packets); \todo{N} cores; injection rates
-0.025--\todo{1.0} in steps of 0.025; \todo{cycles} cycles with
-\todo{warm-up} warm-up; \todo{k} random seeds; total runs \todo{N}.}
+\label{sec:setup}
 
-\todo{Saturation rule (latency $> 3T_0$ or delivered $< 95\%$ of
-offered) and deadlock rule (delivered $< 10\%$ of offered).}
+We used gem5 25.1.0.1, built for the NULL ISA, with Garnet and its synthetic
+traffic tester, with network and tester clocks at 1~GHz. Unless stated
+otherwise, runs used one-flit packets, 1-cycle routers and links, Bernoulli
+injection, and one virtual network with 4 VCs. Every run had 5,000
+warm-up cycles before the measured window. Table~\ref{tab:runs} lists the
+15,645 simulations, run up to 15 at a time. Our first batch (main sweep, long
+runs, neighbor VC sweep, and deadlock stress; 6,075 runs) took about 45
+minutes.
 
-\todo{Sanity check: uniform-random hop counts match the graph within
-1\% once self-addressed packets (0 hops) are included.}
+Our measured saturation for a cell is the first rate on the 0.025 grid where
+average latency exceeded three times the latency at the lowest rate, or
+delivered throughput fell below 95\% of the offered load. The true threshold
+$\Theta$ lies between this rate and the one before it, so the estimate can be
+up to one step high. We report the mean over seeds; 30 of 32
+cells gave the same value on all three seeds, and the other two differed by
+one step. Runs of 100k cycles agreed with 20k-cycle runs on 31 of 32 cells. In
+sweeps, we flagged a deadlock when throughput fell below 10\% of the best
+throughput already reached. In stress tests, which recorded 20k-cycle windows,
+we flagged one if any window fell to 10\% of the run's mean or if Garnet's
+detector fired; it stops a run when an NI fails to find a free VC for 50,000
+consecutive cycles. Measured hop counts matched the graph values within 1\%.
+
+\begin{table}[!t]
+  \caption{Simulation experiments (16 cores, 5k warm-up cycles each)}
+  \label{tab:runs}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}lllccr@{}}
+    \toprule
+    \textbf{Experiment} & \textbf{Topol.} & \textbf{Patt.} & \textbf{VCs} &
+    \textbf{Cycles}$\times$\textbf{seeds} & \textbf{Runs} \\
+    \midrule
+    Main sweep      & all     & 8    & 4         & 20k$\times$3  & 3,840 \\
+    Long runs       & all     & 8    & 4         & 100k$\times$1 & 1,280 \\
+    VC sweep        & all     & 8    & 8, 16     & 20k$\times$1  & 2,560 \\
+                    & M, Tr   & 8    & 1, 2      & 20k$\times$1  & 1,280 \\
+    Neighbor VCs    & all     & 1    & 1, 2, 8, 16 & 20k$\times$1 & 640 \\
+    Wire layouts    & 2 Torus & 8    & 4 (16)    & 20k$\times$3 (1) & 2,560 \\
+    Deadlock stress & M, T, R & 1    & 1, 2, 4   & 200k$\times$5 & 315 \\
+    CDG stress      & T, R    & 7    & 1, 2, 4   & 200k$\times$5 & 1,470 \\
+    Dateline stress & T, R    & 3    & 2, 4      & 200k$\times$5 & 420 \\
+    Dateline sweep  & T, R    & 8    & 4, 8      & 20k$\times$1  & 1,280 \\
+    \midrule
+    \textbf{Total}  & & & & & \textbf{15,645} \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{2pt}
+  \raggedright\scriptsize
+  M = Mesh, T = Torus, R = Ring, Tr = Tree. Sweeps used 40 rates from 0.025
+  to 1.0; stress tests used 7 rates from 0.70 to 1.00 (uniform traffic in the
+  deadlock stress, the other 7 patterns in the CDG stress, and uniform,
+  transpose, and bit-reverse in the dateline stress). The wire row has 1,920
+  runs at 4 VCs with 3 seeds and 640 at 16 VCs with 1 seed. Cycles are
+  measured after warm-up.
+\end{table}
 
 \subsection{RQ1: Low-Load Latency}
-\todo{Calibration: $T_0 = 2.01\,H_{\mathrm{avg}} + 4.98$, $R^2=1.000$,
-expected by construction (2 cycles per hop, $\approx$5 cycles network
-interface overhead). Then the wire-length result: does the Torus keep
-its advantage once wrap-around links cost more cycles?}
+
+With 1-cycle links, a least-squares fit gave $T_0 = 2.013\,\bar H + 4.980$
+cycles with $R^2 = 0.99999$ and a largest residual of 0.023 cycles. This fit
+is expected by construction: each hop costs one router cycle and one link
+cycle, and the NI adds a fixed cost. We treat it as a check that our hop
+counts and Garnet agree, not as a finding.
+
+The wire experiment is more informative (Fig.~\ref{fig:wire}). On the 16 cells
+of the two longer-wire Torus layouts, the hop-only model had an MAE of 1.29
+cycles (largest error 2.0). The lowest-latency-path model did better at 0.17
+cycles (largest 0.50), and the routed wire-aware model (Eq.~\ref{eq:t0wire})
+did best at 0.019 cycles (largest 0.037). The lowest-latency-path model fails
+because Garnet routes by hop weights, not delay, so packets still take a
+3-cycle wrap-around link even when a path of 1-cycle links would be as fast.
+Routing matters for latency as well as throughput.
+
+Most of the Torus advantage did not survive realistic wires. Under uniform
+traffic,
+$T_0$ was 9.02 cycles for the Torus with 1-cycle links, 10.03 for the
+unfolded Torus (the same as the Mesh's 10.03), and 11.02 for the folded
+Torus. Across the eight patterns, the folded Torus was slower than the Mesh on
+five (bit-reverse, bit-rotation, shuffle, transpose, uniform), tied on
+neighbor and tornado, and faster only on bit-complement (11.00 vs.\ 13.04
+cycles), where Mesh packets cross the whole grid. Long links also cost
+bandwidth when VCs are few. At 4 VCs, a 2-cycle link carries at most
+$4/6=0.67$ flits per cycle, and the folded Torus saturated at 0.675 on
+neighbor traffic instead of 0.8. Using per-link capacity in Eq.~\ref{eq:cap}
+cut the saturation MAE on the wire layouts from 0.204 to 0.030. With 16 VCs
+the loss disappears; the folded Torus then reached 0.875 on uniform traffic,
+the same as the 1-cycle Torus.
 
 \begin{figure}[!t]
   \centering
-  \figplaceholder{Fig.: zero-load latency, hop-count prediction vs.\
-  wire-weighted prediction vs.\ gem5, per topology.}{4.2cm}
-  \caption{\todo{RQ1 wire-length experiment caption.}}
-  \label{fig:rq1}
+  \includegraphics[width=\columnwidth]{report/wire_latency.pdf}
+  \caption{Zero-load latency measured in gem5 (bars) and predicted by the
+  routed wire-aware model of Eq.~\ref{eq:t0wire} (black ticks). Tornado is
+  identical to neighbor and is omitted. With 1-cycle links the Torus is
+  fastest, but with realistic wire lengths the folded Torus is slower than the
+  Mesh on five of eight patterns.}
+  \label{fig:wire}
 \end{figure}
 
 \subsection{RQ2: Saturation Throughput}
-\todo{Headline: routing-aware link load vs.\ graph-only baselines.
-Numbers below are provisional (Milestone 1 data, 16 cores, 27 cells,
-Ring uniform-random deadlock excluded); regenerate with
-\texttt{python3 analysis/baseline\_comparison.py} after the final sweep.}
+
+Table~\ref{tab:mae} and Fig.~\ref{fig:accuracy} compare the predictors on 27
+cells: all 32 minus the four tornado cells (identical to neighbor) and Ring
+uniform, which deadlocks before it saturates. The routing-aware model had an
+MAE of 0.078 packets/node/cycle, compared with 0.174 for betweenness, 0.243
+for the bisection bound, and 0.356 for the path-length bound. Adding the
+endpoint cap lowered the error to 0.027. If we also drop Ring transpose and
+bit-reverse, which deadlock at saturation in 100k-cycle runs, the five errors
+become 0.364, 0.246, 0.185, 0.082, and 0.026, so the order does not change.
 
 \begin{table}[!t]
-  \caption{Saturation prediction error of graph-based predictors
-  versus gem5/Garnet (16 cores). \todo{Provisional.}}
-  \label{tab:baselines}
+  \caption{Saturation prediction error over 27 cells (4 VCs)}
+  \label{tab:mae}
   \centering
-  \begin{tabular}{lcc}
-    \hline
-    \textbf{Predictor} & \textbf{MAE} & \textbf{Rel.\ error} \\
-    \hline
-    Average-path-length bound \cite{singla14} & 0.354 & 104\% \\
-    Bisection bound                           & 0.241 & 53\%  \\
-    Betweenness (even split) \cite{maqsood}   & 0.172 & 33\%  \\
-    \textbf{Routing-aware (ours)}             & \textbf{0.077} & \textbf{12\%} \\
-    Ours + endpoint cap                       & \todo{0.025} & \todo{6\%} \\
-    \hline
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}llcc@{}}
+    \toprule
+    \textbf{Predictor} & \textbf{Level} & \textbf{MAE} & \textbf{Rel.\ err.} \\
+    \midrule
+    Path-length bound~\cite{singla14} & traffic-aware & 0.356 & 104.9\% \\
+    Bisection bound                    & traffic-aware & 0.243 & 53.6\% \\
+    Betweenness (even split)~\cite{maqsood} & traffic-aware & 0.174 & 33.9\% \\
+    Routed busiest link (Eq.~\ref{eq:theta}) & routing-aware & 0.078 & 12.9\% \\
+    Routed + endpoint cap (Eq.~\ref{eq:cap}) & + hardware & \textbf{0.027} & \textbf{6.1\%} \\
+    \bottomrule
   \end{tabular}
+
+  \vspace{2pt}
+  \raggedright\scriptsize
+  MAE in packets/node/cycle. Relative error is the mean of
+  $|\mathrm{predicted}-\mathrm{gem5}|/\mathrm{gem5}$.
 \end{table}
 
-\begin{figure}[!t]
+\begin{figure*}[!t]
   \centering
-  \figplaceholder{Fig.: predicted vs.\ simulated saturation, one marker
-  style per predictor, $y=x$ line; highlight Mesh transpose and
-  bit-reverse.}{5cm}
-  \caption{\todo{RQ2 baseline comparison caption.}}
-  \label{fig:rq2}
-\end{figure}
+  \includegraphics[width=\textwidth]{report/accuracy.pdf}
+  \caption{Predicted vs.\ gem5 saturation throughput (packets/node/cycle) for
+  the 27 evaluated cells; points on the dashed line are exact. Left:
+  betweenness misses in both directions on the Mesh, for example 0.77 against
+  0.35 on transpose (circled) and 0.32 against 0.50 on bit-complement. Middle:
+  routing-aware link load fixes the Mesh permutations but overpredicts the
+  seven cells
+  whose bound is 1.0. Right: the measured endpoint cap of 0.8 reduces that
+  overestimate; Mesh and Torus uniform remain above gem5. Ring and Tree points
+  are the same in the left and middle panels, and only their neighbor points
+  move in the right panel. Several points overlap.}
+  \label{fig:accuracy}
+\end{figure*}
 
-\todo{Full predicted/simulated table per topology and pattern (updated
-Milestone 1 Table II), possibly as a \texttt{table*}. Which topology
-wins per pattern and why (bisection, wrap-around links).}
+The two improvements have different causes, and we report them separately.
+Going from betweenness to the routed model (0.174 to 0.078, about
+2.2$\times$) comes only from routing, and only from the Mesh and the Torus.
+The even split is not just optimistic. On Mesh transpose and bit-reverse it
+predicted 0.77 and 0.87 where gem5 measured 0.35, because XY routing piles
+whole rows onto single links (Section~\ref{sec:example}). On Mesh
+bit-complement it predicted 0.32 where gem5 measured 0.50, because spreading
+flows over every staircase path loads the central links more than XY routing
+does. The second step (0.078 to 0.027) comes from the endpoint cap. It changes
+only the seven cells whose routed bound is 1.0: five saturated at 0.8, and
+Mesh and Torus uniform at 0.625 and 0.75. The overall 6.4$\times$ gain
+therefore combines routing with a hardware limit. The cap is an empirical
+calibration, not an independent prediction, because we measured it on
+neighbor traffic. Without the four neighbor cells, the routed and capped MAEs
+were 0.057 and 0.031 (0.170 for betweenness), so the cap still helps on cells
+it was not measured on. Table~\ref{tab:cells} lists every cell.
 
-\todo{Optional: 64-core results (tornado now differs from neighbor;
-betweenness vs.\ XY still differs by 2--2.5$\times$).}
+\begin{table*}[!t]
+  \caption{Saturation throughput per cell (packets/node/cycle, 4 VCs):
+  betweenness prediction (BC), our routed prediction $\Theta^*$ with the
+  endpoint-capped value in parentheses where it differs, and gem5 (mean of 3
+  seeds)}
+  \label{tab:cells}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}l ccc ccc ccc ccc@{}}
+    \toprule
+    & \multicolumn{3}{c}{\textbf{Mesh}} & \multicolumn{3}{c}{\textbf{Torus}}
+    & \multicolumn{3}{c}{\textbf{Ring}} & \multicolumn{3}{c}{\textbf{Tree}} \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}\cmidrule(l){11-13}
+    \textbf{Pattern} & BC & Ours & gem5 & BC & Ours & gem5 & BC & Ours & gem5 & BC & Ours & gem5 \\
+    \midrule
+    Uniform        & 0.821 & 1 (0.8) & 0.625 & 1     & 1 (0.8) & 0.750 & 0.5   & 0.5   & 0.25$^{a}$  & 0.25  & 0.25  & 0.217 \\
+    Transpose      & 0.769 & 0.333   & 0.350 & 1     & 0.667   & 0.575 & 0.333 & 0.333 & 0.30$^{b}$  & 0.25  & 0.25  & 0.225 \\
+    Bit-complement & 0.323 & 0.5     & 0.500 & 1     & 1 (0.8) & 0.800 & 0.25  & 0.25  & 0.25        & 0.125 & 0.125 & 0.125 \\
+    Bit-reverse    & 0.870 & 0.333   & 0.350 & 1     & 0.667   & 0.533 & 0.333 & 0.333 & 0.30$^{b}$  & 0.25  & 0.25  & 0.225 \\
+    Bit-rotation   & 0.75  & 0.5     & 0.500 & 0.923 & 0.667   & 0.625 & 0.25  & 0.25  & 0.25        & 0.25  & 0.25  & 0.225 \\
+    Shuffle        & 0.75  & 0.5     & 0.500 & 0.923 & 0.667   & 0.650 & 0.25  & 0.25  & 0.25        & 0.25  & 0.25  & 0.250 \\
+    Neighbor$^{c}$ & 1     & 1 (0.8) & 0.800 & 1     & 1 (0.8) & 0.800 & 1     & 1 (0.8) & 0.80      & 1     & 1 (0.8) & 0.800 \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{2pt}
+  \raggedright\scriptsize
+  $^{a}$Deadlocks at 0.25 in 20k-cycle runs; excluded from the error
+  averages. $^{b}$Deadlocks at 0.30 in 100k-cycle runs. $^{c}$Tornado gives
+  identical traffic and results.
+\end{table*}
+
+From a network-science view, ranking is easier than predicting values. Over
+the 27 cells, the Spearman rank correlation with gem5 was 0.98 for the routed
+model, 0.94 for betweenness, 0.88 for average hops and the bisection bound,
+0.81 for the path-length bound, 0.70 for bisection width and $\lambda_2$, and
+0.67 for diameter. Within each pattern, bisection width and $\lambda_2$ alone
+ordered all 35 topology pairs whose measured saturation differed (the routed
+model had no inversions and predicted 4 of these pairs as ties). At 16 cores
+the topology tells us which network wins; predicting by how much requires the
+routing. The winners follow Table~\ref{tab:graph}: the Torus, with the widest
+bisection and shortest paths, was best or tied on every pattern, and the Tree,
+with a bisection of one link, was worst on bit-complement (0.125), where every
+packet crosses the root.
 
 \subsection{RQ3: Where the Graph Model Fails}
-\todo{Endpoint injection ceiling: identical 0.80 limit and queueing
-latency on every topology; dependence on virtual-channel count.}
+\label{sec:rq3}
 
-\todo{Router contention: Mesh/Torus uniform reach \todo{0.63/0.75} of a
-bound of 1.0; trend with VC count; compare with the 60--75\% of bound
-typical in practice \cite{towles02}.}
+\textbf{Endpoint limit.} Under neighbor traffic every packet travels one hop
+only on the Torus; on the Mesh and Ring the wrap-around flow takes 3 hops, and
+on the Tree packets take 2 or 4. Still, no directed channel carries more than
+one flow ($\max_c\gamma_c=1$), so $\Theta^*=1$ on every topology. Yet all
+four topologies saturated at 0.2, 0.4, 0.8, 1.0, and 1.0 with 1, 2, 4, 8, and
+16 VCs (Fig.~\ref{fig:endpoint}a; the Torus gave 0.175 at 1 VC). The limit
+does not depend on the graph, and in our earlier (Milestone~1) sweep the extra delay
+appeared in the source queue (5.8 to 44.1 cycles) while network latency stayed
+flat. It is an NI limit, $\min(1, V/5)$. In a separate one-seed Mesh check,
+setting every link, NI links included, to $L = 1$, 2, and 3 cycles gave 4/5,
+4/7, and 4/9 on neighbor traffic ($V/(2L+3)$) and 0.5, 0.333, and 0.25 on
+bit-complement (capacity $V/(2L+2)$ over a load of 2), which gave the two
+formulas in Eq.~\ref{eq:cap}. Over the full VC sweep, Eq.~\ref{eq:cap} had MAEs of
+0.014, 0.011, 0.026, 0.030, and 0.029 at 1, 2, 4, 8, and 16 VCs, while a fixed
+0.8 cap gave 0.321, 0.219, 0.026, 0.058, and 0.056. The limit is predictable,
+but it comes from a hardware parameter, not from the topology.
 
-\todo{Deadlock: Ring uniform-random throughput collapses at 0.275;
-channel dependency graph cycles; Torus result from long runs; dateline
-fix if implemented.}
-
-\begin{figure}[!t]
+\begin{figure*}[!t]
   \centering
-  \figplaceholder{Fig.: channel dependency graph of the 16-node Ring
-  with the cycle highlighted (and/or Ring latency before/after dateline
-  VCs).}{4.2cm}
-  \caption{\todo{RQ3 deadlock caption.}}
-  \label{fig:cdg}
-\end{figure}
+  \includegraphics[width=\textwidth]{report/endpoint.pdf}
+  \caption{Limits beyond the busiest link. (a) Under neighbor traffic no
+  channel carries more than one flow, yet every topology saturates at
+  $\min(1, V/5)$ with $V$ VCs (except the Torus at 1 VC, 0.175 instead of
+  0.2): an endpoint (NI) limit. (b) Mesh with 16 VCs, which removes the NI limit: both
+  patterns have a routed bound of 1.0, but uniform traffic levels off at
+  0.74, while neighbor traffic reaches 1.0 on the same hardware. (c) Ratio of
+  gem5 saturation to $\Theta^*$ for uniform traffic. More VCs close part of
+  the gap on the Mesh and Torus but not all of it. The Tree's 0.9 is one
+  0.025 rate step below its bound of 0.25.}
+  \label{fig:endpoint}
+\end{figure*}
 
-\todo{Real-chip case study: Intel Xeon ring $\rightarrow$ mesh (ring
-bisection limit), TPU v4 torus \cite{jouppi23} (wrap links, deadlock
-avoidance), GPU many-to-few traffic \cite{b1} (hotspots, endpoint limit).}
+\textbf{Router contention.} With 16 VCs, $\Theta_{\mathrm{NI}}=1$ and every
+link has full capacity, so the endpoint and per-link limits we model cannot
+explain any remaining gap. Mesh uniform traffic has $\Theta^*=1.0$, but it saturated at 0.75,
+and delivered throughput levelled off at 0.736 (0.733 to 0.739) for offered
+loads of 0.8 and above (Fig.~\ref{fig:endpoint}b). The delay built up in the
+network, not at the source: network latency rose from 8.1 to 13.5 cycles by
+$\lambda=0.675$ and reached about 53 cycles on the plateau, while source
+queueing stayed at 2.0 cycles until 0.725. Neighbor traffic on the same
+hardware reached 0.999 with flat network latency. Delay that grows inside the
+network points to contention between packets. One difference is how many
+input ports feed the busiest output. Under uniform traffic, the busiest Mesh
+links receive flits from four input ports. In the permutation patterns, they
+receive from two or three. When several inputs want the same output in the
+same cycle, the switch allocator serves one and the others wait, even if the
+long-run load is below one. We did not measure this allocator conflict
+directly, so it is our explanation, not a measured result.
+
+The gap shrank with more VCs but did not close
+(Fig.~\ref{fig:endpoint}c). The ratio of gem5 to $\Theta^*$ for uniform
+traffic was 0.625, 0.70, and 0.75 on the Mesh and 0.75, 0.875, and 0.875 on
+the Torus at 4, 8, and 16 VCs. At 4 VCs part of the Mesh gap is the NI cap.
+At 16 VCs, 19 of the 27 cells that did not deadlock were within $\pm$5\% of
+$\Theta^*$. The eight below were Mesh uniform (0.75 of the bound), Torus
+bit-reverse (0.79), uniform (0.875), and transpose (0.90), and four Tree cells
+that were one rate step below a bound of 0.25. Towles and Dally note that
+practical networks typically reach 60--75\% of this ideal channel-load
+bound~\cite{towles02}; our Mesh uniform result of 74--75\% falls inside that
+range. The Torus bit-reverse and transpose gaps persisted at every VC count.
+One possible cause is the random direction chosen for tied Torus flows, which
+can overload one direction for short periods; we did not test this. Our
+topology-level model does not capture router contention.
+
+\textbf{Deadlock.} Table~\ref{tab:deadlock} compares CDG cycles with the
+stress tests. The CDG was cyclic for exactly four cells: Ring uniform,
+transpose, and bit-reverse (a 16-channel cycle around the ring) and Torus
+uniform (a 4-channel cycle around one row or column). All other cells were
+acyclic, including every Mesh and Tree cell and the other Ring and Torus
+patterns, whose routed paths never chain all the way around a ring.
+Fig.~\ref{fig:deadlock}a shows the Ring cycle. In stress tests at 1, 2, and 4
+VCs, all four cyclic cells deadlocked (386 of 420 runs), and none of the 13
+acyclic cells we tested did (0 of 1,365 runs). A cyclic CDG did not always
+deadlock: Torus uniform at 4 VCs deadlocked in only 1 of 35 runs. That run
+delivered a steady 0.734 for 160k measured cycles before collapsing, and a
+300k-cycle rerun stopped at about cycle 231k.
+
+\begin{table}[!t]
+  \caption{CDG prediction vs.\ deadlock in stress tests (rates 0.70--1.00,
+  5 seeds, 200k cycles, no dateline)}
+  \label{tab:deadlock}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}llccc@{}}
+    \toprule
+    \textbf{Cells} & \textbf{CDG} & \textbf{1 VC} & \textbf{2 VCs} & \textbf{4 VCs} \\
+    \midrule
+    Ring: unif., transp., bit-rev.     & cyclic  & 105/105 & 105/105 & 105/105 \\
+    Torus: uniform                     & cyclic  & 35/35   & 35/35   & 1/35 \\
+    Mesh: uniform                      & acyclic & 0/35    & 0/35    & 0/35 \\
+    Torus: 7 permutations              & acyclic & 0/245   & 0/245   & 0/245 \\
+    Ring: 5 other permutations         & acyclic & 0/175   & 0/175   & 0/175 \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{2pt}
+  \raggedright\scriptsize
+  Entries are deadlocked runs / runs. Neighbor and tornado are counted
+  separately here because the stress tests ran both.
+\end{table}
+
+\textbf{Dateline remedy.} With dateline classes, none of the 16 Ring and Torus
+CDGs had a cycle. We repeated the stress tests on Ring and Torus with uniform,
+transpose, and bit-reverse traffic at 2 and 4 VCs (420 runs per setting).
+Deadlocked runs fell from 246 without the dateline to 35 with it. Of the eight
+cell and VC-count combinations that had deadlocked, seven went to zero. The
+exception was Ring transpose at 4 VCs, where Garnet's detector fired in all 35
+runs. These runs did not collapse: they delivered a steady 0.253 to 0.278
+packets/node/cycle until the detector stopped them. The detector only says
+that one NI could not get a free VC for 50,000 cycles, which could be a local
+deadlock or one starved source, and the class-aware CDG has no cycle. In extra
+long runs of this cell, loads of 0.20 and below never triggered it and every
+load of 0.25 or above did, while the same cell at 2 VCs survived all stress
+rates. We have not found the cause, so we do not claim that the dateline
+removed every deadlock.
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=\textwidth]{report/deadlock.pdf}
+  \caption{Deadlock on the Ring under uniform traffic. (a) Clockwise channels
+  (blue squares) and their dependencies; the red arrows form a cycle through
+  all 16 channels, so deadlock is possible. (b) With dateline VC classes,
+  channels after the dateline link (between routers 15 and 0) use class 1
+  (green), and the dependency chain ends instead of closing. (c) gem5 at 8 VCs:
+  without the dateline the Ring carries up to 0.33 and then deadlocks; with it
+  the Ring peaks near 0.25 and keeps delivering about 0.18 under overload.}
+  \label{fig:deadlock}
+\end{figure*}
+
+The dateline costs capacity. Each class gets half the VCs, so at 4 VCs each
+class of a 1-cycle link carries at most $2/4 = 0.5$ flits per cycle. Applying
+Eq.~\ref{eq:cap} per class gave an MAE of 0.031 at 4 VCs, against 0.263
+ignoring classes. For example, Ring bit-complement dropped from 0.25 to 0.125
+and Torus bit-complement from 0.8 to 0.5, both as predicted. At 8 VCs both
+versions had an MAE of 0.042. Uniform traffic again had the largest misses:
+with the dateline at 8 VCs, Ring uniform saturated at 0.275 against a
+prediction of 0.5, and Torus uniform at 0.825 (0.875 without the dateline).
+Fig.~\ref{fig:deadlock}c shows the trade: without the dateline the Ring
+carried slightly more before failing completely; with it, the Ring stayed live
+under any load. Zero-load latency changed by at most 0.071 cycles.
 
 \subsection{Real-World Significance}
-\todo{What a designer gains: name the bottleneck link and a throughput
-estimate in milliseconds; know when to trust it and when to simulate.}
+
+The routing-aware view helps explain commercial design choices. Our model
+predicts, without simulation, that going from 16 to 64 cores divides uniform
+saturation by 4 on the Ring (0.5 to 0.125) and the Tree (0.25 to 0.0625), by 2
+on the Mesh (1.0 to 0.5), and not at all on the Torus (1.0). These 64-core
+values are model predictions only; we did not simulate them. On a ring, each
+added core lengthens the routed paths and puts more flows on the same links,
+which matches the scaling problem Intel describes for its ring-based
+Xeons~\cite{intel17}. Intel also describes Skylake-SP packets as moving
+vertically to the correct row and then horizontally to the correct
+column~\cite{intel17}. That is dimension-order routing like the XY routing we
+modeled, so its link loads should follow the routed model rather than an even
+split.
+
+The Torus has costs. With realistic wire lengths, the unfolded Torus is about
+as fast as the Mesh at zero load (faster on three patterns, slower on two) and
+the folded Torus is slower on five of eight, and with few VCs the long links
+also cost bandwidth. Its wrap-around links can close cycles in the CDG (under
+uniform traffic in our tests), so it needs a deadlock remedy such as dateline
+VCs, which halve the VCs per class. A Mesh with XY routing needs neither. These costs
+do not rule out tori: TPU v4 uses a 3D torus between chips for its bisection
+bandwidth~\cite{jouppi23}.
+
+Speed is the practical benefit. The routed model and CDG check for all 32
+cells ran in 0.011~s, and all predictors took 0.028~s, while our first batch
+of 6,075 gem5 runs took about 45 minutes on 15 cores. The tasks are not
+equivalent, since gem5 also measured latency curves, seeds, and long runs.
 
 \subsection{Limitations and Possible Solutions}
-\begin{outline}
-  \item Synthetic, stationary traffic; real traffic is bursty and
-  non-stationary \cite{bogdan09}. Solution: trace-driven traffic.
-  \item Single router microarchitecture and packet size. Solution:
-  sweep router latency, VCs, multi-flit packets.
-  \item 16 cores \todo{(and 64)}. Solution: larger meshes, 3D topologies.
-  \item Bound-type model does not predict latency under load. Solution:
-  per-link queueing model \cite{ogras10,kiasari13}.
-\end{outline}
+
+\begin{itemize}
+  \item \textbf{Synthetic traffic.} Our traffic was stationary, while real NoC
+  traffic is bursty and non-stationary~\cite{bogdan09}. Replaying application
+  traces in Garnet would test this.
+  \item \textbf{One size and one router.} We simulated only 16 cores, one
+  router design, and 1-flit packets. The two capacity formulas in
+  Eq.~\ref{eq:cap} are measured for this setup; a separate check showed that router latency
+  changes both. Larger networks and multi-flit packets need new measurements.
+  \item \textbf{Contention and latency under load.} Our model gives bounds,
+  not latency curves, and misses router contention. As a quick test, we added
+  M/D/1 waiting at the NI and at each routed link to Eq.~\ref{eq:t0wire} for
+  six cells (one seed, 4 VCs, rates up to 0.9 of saturation). Mean errors were
+  2--10\%, but up to 29\% at single rates on Mesh transpose and Torus
+  shuffle. A per-channel queueing model~\cite{ogras10,kiasari13} could
+  address both.
+  \item \textbf{Measurement grid.} Measured saturation can be one 0.025 step
+  high; rounding our predictions up to the grid changed the capped MAE only
+  from 0.027 to 0.028.
+\end{itemize}
 
 % ===========================================================================
 \section{Conclusion and Future Work}
-% ~0.5 page. Main ideas and findings; impact; future extensions.
-\todo{Summary of findings per RQ (one or two sentences each).}
+\label{sec:conclusion}
 
-\todo{Impact: routing awareness is the missing ingredient in standard
-graph metrics for on-chip networks.}
+We asked how far a graph model can go in predicting NoC performance. At low
+load, routed hop counts predicted zero-load latency almost exactly, and adding
+wire latency along the routed paths showed that the Torus loses most of its
+latency advantage over the Mesh once its links are realistically long; the
+folded Torus stayed faster only on bit-complement. At high load,
+computing link load under the routing the hardware uses was the largest single
+improvement over standard network-science metrics. Its error was less than
+half that of betweenness, and less than a sixth once a measured endpoint limit
+was added. A derived graph, the channel dependency graph, identified every
+cell that deadlocked in our stress tests, and dateline VC classes, which make
+it acyclic, removed all observed deadlocks in seven of eight configurations at
+a predictable cost in capacity. The main thing our model misses is router
+contention, which kept Mesh uniform traffic at 74\% of its bound even with 16
+VCs. For on-chip networks the topology graph is not enough on its own, but the
+graph plus the routing function and a few hardware parameters gets close. In
+practice, the model and CDG check run in milliseconds, so they can rank
+candidate designs and flag the cells where contention or deadlock makes
+simulation necessary.
 
-\todo{Future work: adaptive routing, heterogeneous/chiplet topologies,
-real application traces, latency-under-load model, many-to-few
-traffic.}
+Future work includes application traces and many-to-few traffic such as GPU
+memory traffic~\cite{b1}, which would stress the endpoint limit; 64-core and
+larger simulations to check the scaling predictions; adaptive routing; and a
+contention model for the switch allocator.
 
 % ===========================================================================
 \section{Contributions and Lessons Learned}
-% ~0.5 page. Each member's specific contributions; takeaways.
+\label{sec:contrib}
 
 \subsection{Contributions}
-\begin{outline}
-  \item \textbf{Steve Cho:} \todo{specific contributions}.
-  \item \textbf{Kushal Agrawal:} \todo{specific contributions}.
-  \item \textbf{Both:} \todo{shared work, e.g., final comparison, case
-  study, report, presentation}.
-\end{outline}
-% Milestone 1 listed: Steve - graph-metric and stats parser, Mesh/Torus
-% analysis; Kushal - sweep script, Ring/Tree analysis; both - final
-% comparison, case study, presentation, report. Update to what was
-% actually done.
+\textbf{Steve Cho:}
+\begin{itemize}
+    \item Graph-metric baselines
+    \item gem5 output parser and saturation analysis
+    \item Wire-length latency experiment (torus layouts)
+    \item Real-world case studies (Intel, Google TPU)
+    \item Routing-aware load model, report, and slides
+\end{itemize}
+
+\textbf{Kushal Agrawal:}
+\begin{itemize}
+    \item Topologies and simulation sweeps (15,000+ runs)
+    \item Simulation method (seeds, warm-up, long runs)
+    \item Injection-limit and virtual-channel experiment
+    \item Deadlock analysis
+    \item Routing-aware load model, report, and slides
+\end{itemize}
 
 \subsection{Lessons Learned}
-\begin{outline}
-  \item \todo{e.g., a model's assumptions (routing) matter as much as
-  the topology.}
-  \item \todo{e.g., sanity checks catch simulator quirks (self-addressed
-  packets, sweep ceilings).}
-  \item \todo{e.g., building and modifying gem5/Garnet.}
-\end{outline}
+\begin{itemize}
+    \item \textbf{Routing matters as much as topology.} On Mesh transpose,
+    changing only the assumed routing moved the prediction from 0.77 to 0.33.
+    The graph alone was not enough.
+    \item \textbf{Some deadlocks only show up in long runs.} In 20k-cycle runs
+    the Torus never deadlocked, and Ring transpose and bit-reverse looked
+    normal. Longer runs were needed to see them deadlock.
+    \item \textbf{A simulator patch must not change old results.} After adding
+    dateline VCs to gem5, we checked that the default configuration
+    reproduced our earlier results exactly before trusting any new numbers.
+\end{itemize}
+
+\vspace{0.5em}
+\noindent\textbf{AI Acknowledgment:}
+We used AI assistants (Claude, ChatGPT, and the Cursor coding agent) to help
+write and debug parts of the scripts and code, explore ways to analyze and visualize the
+networks, explain networking concepts, draft and edit parts of this report and
+the presentation slides, and look up and format citations. All simulation
+results come from our own gem5 runs, and all numbers in this report were
+computed by our scripts from those runs. We are responsible for all
+AI-assisted text and code.
 
 % ===========================================================================
 \begin{thebibliography}{00}
 
-\bibitem{b1}
-A. Bakhoda, J. Kim, and T. M. Aamodt,
-``Throughput-effective on-chip networks for manycore accelerators,''
-in \textit{Proc. 43rd Annu. IEEE/ACM Int. Symp. Microarchitecture (MICRO)},
-2010, pp. 421--432, doi: 10.1109/MICRO.2010.50.
+\bibitem{tam18}
+S. M. Tam, H. Muljono, M. Huang, S. Iyer, K. Royneogi, N. Satti, R. Qureshi,
+W. Chen, T. Wang, H. Hsieh, S. Vora, and E. Wang,
+``SkyLake-SP: A 14nm 28-core Xeon\textregistered{} processor,''
+in \textit{IEEE Int. Solid-State Circuits Conf. (ISSCC) Dig. Tech. Papers},
+2018, pp. 34--36, doi: 10.1109/ISSCC.2018.8310170.
 
-\bibitem{b2}
-P. P. Pande, C. Grecu, M. Jones, A. Ivanov, and R. Saleh,
-``Performance evaluation and design trade-offs for network-on-chip interconnect architectures,''
-\textit{IEEE Trans. Comput.},
-vol. 54, no. 8, pp. 1025--1040, 2005,
-doi: 10.1109/TC.2005.134.
+\bibitem{intel17}
+D. L. Mulnix,
+``Intel\textregistered{} Xeon\textregistered{} processor scalable family
+technical overview,'' Intel Corp., 2017. [Online]. Available:
+\url{https://www.intel.com/content/www/us/en/developer/articles/technical/xeon-processor-scalable-family-technical-overview.html}
+
+\bibitem{jouppi23}
+N. P. Jouppi, G. Kurian, S. Li, P. Ma, R. Nagarajan, L. Nai, N. Patil,
+S. Subramanian, A. Swing, B. Towles, C. Young, X. Zhou, Z. Zhou, and
+D. Patterson,
+``TPU v4: An optically reconfigurable supercomputer for machine learning with
+hardware support for embeddings,''
+in \textit{Proc. 50th Annu. Int. Symp. Computer Architecture (ISCA)}, 2023,
+pp. 1--14, doi: 10.1145/3579371.3589350.
+
+\bibitem{ocn}
+N. Enright Jerger, T. Krishna, and L.-S. Peh,
+\textit{On-Chip Networks}, 2nd ed.,
+ser. Synthesis Lectures on Computer Architecture.
+San Rafael, CA, USA: Morgan \& Claypool, 2017.
 
 \bibitem{b3}
 N. Binkert, B. Beckmann, G. Black, S. K. Reinhardt, A. Saidi, A. Basu,
@@ -434,20 +987,89 @@ J. Hestness, D. R. Hower, T. Krishna, S. Sardashti, R. Sen, K. Sewell,
 M. Shoaib, N. Vaish, M. D. Hill, and D. A. Wood,
 ``The gem5 simulator,''
 \textit{ACM SIGARCH Comput. Archit. News},
-vol. 39, no. 2, pp. 1--7, 2011,
+vol. 39, no. 2, pp. 1--7, May 2011,
 doi: 10.1145/2024716.2024718.
 
 \bibitem{b4}
 N. Agarwal, T. Krishna, L.-S. Peh, and N. K. Jha,
 ``GARNET: A detailed on-chip network model inside a full-system simulator,''
-in \textit{Proc. IEEE Int. Symp. Performance Analysis of Systems and Software (ISPASS)},
-2009, pp. 33--42,
+in \textit{Proc. IEEE Int. Symp. Performance Analysis of Systems and Software
+(ISPASS)}, 2009, pp. 33--42,
 doi: 10.1109/ISPASS.2009.4919636.
+
+\bibitem{b2}
+P. P. Pande, C. Grecu, M. Jones, A. Ivanov, and R. Saleh,
+``Performance evaluation and design trade-offs for network-on-chip
+interconnect architectures,''
+\textit{IEEE Trans. Comput.},
+vol. 54, no. 8, pp. 1025--1040, Aug. 2005,
+doi: 10.1109/TC.2005.134.
+
+\bibitem{b1}
+A. Bakhoda, J. Kim, and T. M. Aamodt,
+``Throughput-effective on-chip networks for manycore accelerators,''
+in \textit{Proc. 43rd Annu. IEEE/ACM Int. Symp. Microarchitecture (MICRO)},
+2010, pp. 421--432, doi: 10.1109/MICRO.2010.50.
 
 \bibitem{b5}
 W. J. Dally and B. Towles,
 \textit{Principles and Practices of Interconnection Networks}.
 San Francisco, CA, USA: Morgan Kaufmann, 2004.
+
+\bibitem{singla14}
+A. Singla, P. B. Godfrey, and A. Kolla,
+``High throughput data center topology design,''
+in \textit{Proc. 11th USENIX Symp. Networked Systems Design and
+Implementation (NSDI)}, 2014, pp. 29--41.
+
+\bibitem{ogras06}
+U. Y. Ogras and R. Marculescu,
+``\,`It's a small world after all': NoC performance optimization via
+long-range link insertion,''
+\textit{IEEE Trans. Very Large Scale Integr. (VLSI) Syst.}, vol. 14, no. 7,
+pp. 693--706, Jul. 2006, doi: 10.1109/TVLSI.2006.878263.
+
+\bibitem{jyothi16}
+S. A. Jyothi, A. Singla, P. B. Godfrey, and A. Kolla,
+``Measuring and understanding throughput of network topologies,''
+in \textit{Proc. Int. Conf. High Performance Computing, Networking, Storage
+and Analysis (SC)}, 2016, pp. 761--772, doi: 10.1109/SC.2016.64.
+
+\bibitem{maqsood}
+T. Maqsood, K. Bilal, and S. A. Madani,
+``Congestion-aware core mapping for network-on-chip based systems using
+betweenness centrality,''
+\textit{Future Gener. Comput. Syst.}, vol. 82, pp. 459--471, May 2018,
+doi: 10.1016/j.future.2016.12.031.
+
+\bibitem{ogras10}
+U. Y. Ogras, P. Bogdan, and R. Marculescu,
+``An analytical approach for network-on-chip performance analysis,''
+\textit{IEEE Trans. Comput.-Aided Design Integr. Circuits Syst.},
+vol. 29, no. 12, pp. 2001--2013, Dec. 2010,
+doi: 10.1109/TCAD.2010.2061613.
+
+\bibitem{kiasari13}
+A. E. Kiasari, Z. Lu, and A. Jantsch,
+``An analytical latency model for networks-on-chip,''
+\textit{IEEE Trans. Very Large Scale Integr. (VLSI) Syst.},
+vol. 21, no. 1, pp. 113--123, Jan. 2013,
+doi: 10.1109/TVLSI.2011.2178620.
+
+\bibitem{qian16}
+Z.-L. Qian, D.-C. Juan, P. Bogdan, C.-Y. Tsui, D. Marculescu, and
+R. Marculescu,
+``A support vector regression (SVR)-based latency model for network-on-chip
+(NoC) architectures,''
+\textit{IEEE Trans. Comput.-Aided Design Integr. Circuits Syst.},
+vol. 35, no. 3, pp. 471--484, Mar. 2016,
+doi: 10.1109/TCAD.2015.2474393.
+
+\bibitem{towles02}
+B. Towles and W. J. Dally,
+``Worst-case traffic for oblivious routing functions,''
+in \textit{Proc. 14th Annu. ACM Symp. Parallel Algorithms and Architectures
+(SPAA)}, 2002, pp. 1--8, doi: 10.1145/564870.564872.
 
 \bibitem{b6}
 W. J. Dally and C. L. Seitz,
@@ -460,88 +1082,13 @@ A. A. Hagberg, D. A. Schult, and P. J. Swart,
 ``Exploring network structure, dynamics, and function using NetworkX,''
 in \textit{Proc. 7th Python in Science Conf. (SciPy)}, 2008, pp. 11--15.
 
-\bibitem{ocn}
-N. Enright Jerger, T. Krishna, and L.-S. Peh,
-\textit{On-Chip Networks}, 2nd ed.,
-ser. Synthesis Lectures on Computer Architecture.
-San Rafael, CA, USA: Morgan \& Claypool, 2017.
-
-% --- New references (see Documentation/Milestone_2.md Sec. 8). Fields
-% marked "check" must be verified before submitting. Remove any that end
-% up uncited.
-
-\bibitem{singla14}
-A. Singla, P. B. Godfrey, and A. Kolla,
-``High throughput data center topology design,''
-in \textit{Proc. 11th USENIX Symp. Networked Systems Design and Implementation (NSDI)},
-2014, pp. 29--41.
-
-\bibitem{jyothi16}
-S. A. Jyothi, A. Singla, P. B. Godfrey, and A. Kolla,
-``Measuring and understanding throughput of network topologies,''
-in \textit{Proc. Int. Conf. High Performance Computing, Networking, Storage and Analysis (SC)},
-2016. % check pages
-
-\bibitem{maqsood}
-T. Maqsood, K. Bilal, and S. A. Madani,
-``Congestion-aware core mapping for network-on-chip based systems using betweenness centrality,''
-\textit{Future Generation Computer Systems}, % check volume, pages, year
-doi: 10.1016/j.future.2016.12.031.
-
-\bibitem{ogras06}
-U. Y. Ogras and R. Marculescu,
-``\,`It's a small world after all'\,'': NoC performance optimization via long-range link insertion,''
-\textit{IEEE Trans. Very Large Scale Integr. (VLSI) Syst.}, vol. 14, no. 7, Jul. 2006. % check pages
-
-\bibitem{chang12}
-K. Chang, S. Deb, et al., % check full author list
-``Performance evaluation and design trade-offs for wireless network-on-chip architectures,''
-\textit{ACM J. Emerg. Technol. Comput. Syst.}, 2012, doi: 10.1145/2287696.2287706.
-
-\bibitem{ogras10}
-U. Y. Ogras, P. Bogdan, and R. Marculescu,
-``An analytical approach for network-on-chip performance analysis,''
-\textit{IEEE Trans. Comput.-Aided Design Integr. Circuits Syst.},
-vol. 29, no. 12, pp. 2001--2013, Dec. 2010.
-
-\bibitem{kiasari13}
-A. E. Kiasari, Z. Lu, and A. Jantsch,
-``An analytical latency model for networks-on-chip,''
-\textit{IEEE Trans. Very Large Scale Integr. (VLSI) Syst.},
-vol. 21, no. 1, pp. 113--123, Jan. 2013.
-
-\bibitem{kiasari13survey}
-A. E. Kiasari, A. Jantsch, and Z. Lu,
-``Mathematical formalisms for performance evaluation of networks-on-chip,''
-\textit{ACM Comput. Surv.}, vol. 45, no. 3, Art. 38, Jun. 2013.
-
 \bibitem{bogdan09}
 P. Bogdan and R. Marculescu,
-``Statistical physics approaches for network-on-chip traffic characterization,''
-in \textit{Proc. IEEE/ACM CODES+ISSS}, 2009, pp. 461--470.
-
-\bibitem{qian16}
-Z. Qian, D.-C. Juan, P. Bogdan, C.-Y. Tsui, D. Marculescu, and R. Marculescu,
-``A support vector regression (SVR)-based latency model for network-on-chip (NoC) architectures,''
-\textit{IEEE Trans. Comput.-Aided Design Integr. Circuits Syst.},
-vol. 35, no. 3, pp. 471--484, 2016. % check author list
-
-\bibitem{graphnoc}
-G. Malik and N. Kapre,
-``GraphNoC: Graph neural networks for application-specific FPGA NoC performance prediction,''
-in \textit{Proc. Int. Conf. Field-Programmable Technology (ICFPT)}, 2024.
-
-\bibitem{towles02}
-B. Towles and W. J. Dally,
-``Worst-case traffic for oblivious routing functions,''
-in \textit{Proc. 14th ACM Symp. Parallel Algorithms and Architectures (SPAA)}, 2002.
-
-\bibitem{jouppi23}
-N. P. Jouppi \textit{et al.},
-``TPU v4: An optically reconfigurable supercomputer for machine learning with hardware support for embeddings,''
-in \textit{Proc. 50th Annu. Int. Symp. Computer Architecture (ISCA)}, 2023. % check pages
-
-% TODO: add a citable source for the Intel Xeon (Skylake-SP) mesh.
+``Statistical physics approaches for network-on-chip traffic
+characterization,''
+in \textit{Proc. 7th IEEE/ACM Int. Conf. Hardware/Software Codesign and
+System Synthesis (CODES+ISSS)}, 2009, pp. 461--470,
+doi: 10.1145/1629435.1629498.
 
 \end{thebibliography}
 

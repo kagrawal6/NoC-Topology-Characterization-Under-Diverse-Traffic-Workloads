@@ -1,0 +1,12 @@
+# Python packages for the analysis scripts (analysis/*.py), pinned to the
+# versions we used with Python 3.14.6. noc_model.py, baseline_comparison.py,
+# and the files in simulation/ and checks/ only need the standard library
+# (simulation/garnet_synth.py runs inside gem5's own Python).
+matplotlib==3.11.2
+networkx==3.7
+numpy==2.5.5
+pandas==3.1.1
+scipy==1.18.1
+
+# Only needed to build gem5 (see README section 4).
+SCons==4.11.1
