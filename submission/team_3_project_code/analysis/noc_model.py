@@ -458,8 +458,8 @@ def link_capacity(latency, vcs):
     A VC is held until its credit returns, a round trip of 2 * latency + 2
     cycles, so `vcs` VCs carry at most vcs / (2L + 2) flits per cycle. This
     formula was measured in our Garnet setup (1-cycle routers, 1-flit packets;
-    see checks/latency_checks.py), not derived from the source, and should
-    not be treated as a general hardware law.
+    we swept link latency 1-3 on the Mesh), not derived from the source, and
+    should not be treated as a general hardware law.
     """
     return min(1.0, vcs / (2 * latency + 2))
 

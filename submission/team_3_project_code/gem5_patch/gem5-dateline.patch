@@ -49,8 +49,7 @@ Default behavior. With vc_class_dim = -1 on every link (what you get unless
 our topologies/Ring.py or Torus.py are run with --dateline), next_vc_class()
 returns -1 and VC allocation is the same as unpatched gem5. We checked this
 by repeating 219 runs on the patched build: every output column matched the
-pre-patch results exactly (checks/verify_dateline_patch.sh and
-compare_regression.py). The NI (external links) is not classed, so a packet
+pre-patch results exactly. The NI (external links) is not classed, so a packet
 may still be injected into any VC.
 
 diff --git a/src/mem/ruby/network/garnet/CommonTypes.hh b/src/mem/ruby/network/garnet/CommonTypes.hh

@@ -1,9 +1,0 @@
-topology,pattern,rate,avg_latency,avg_network_latency,avg_queueing_latency,avg_hops,packets_injected,packets_received,sim_ticks,status,throughput,vcs,sim_cycles,warmup_cycles,seed,dateline,injection_accepted,deadlock_panic,windows,min_window_throughput,last_window_throughput
-Ring,tornado,0.3,7.99337075,5.99337075,2.0,1.496685,96385.0,96391.0,20000000.0,ok,0.301221875,8,20000,5000,1,False,0.301203125,False,1,,
-Ring,tornado,0.6,7.997883144999999,5.997883144999999,2.0,1.498942,191797.0,191794.0,20000000.0,ok,0.59935625,8,20000,5000,1,False,0.599365625,False,1,,
-Ring,uniform_random,0.3,15.690398812,13.690398812,2.0,4.007538,96300.0,96311.0,20000000.0,ok,0.300971875,8,20000,5000,1,False,0.3009375,False,1,,
-Ring,uniform_random,0.6,,,,,0.0,0.0,20000000.0,ok,0.0,8,20000,5000,1,False,0.0,False,1,,
-Torus,tornado,0.3,7.0,5.0,2.0,1.0,96385.0,96388.0,20000000.0,ok,0.3012125,8,20000,5000,1,False,0.301203125,False,1,,
-Torus,tornado,0.6,7.0,5.0,2.0,1.0,191797.0,191795.0,20000000.0,ok,0.599359375,8,20000,5000,1,False,0.599365625,False,1,,
-Torus,uniform_random,0.3,9.289535439,7.289535439,2.0,1.998006,96300.0,96306.0,20000000.0,ok,0.30095625,8,20000,5000,1,False,0.3009375,False,1,,
-Torus,uniform_random,0.6,10.237645917,8.237452926,2.000192992,2.001116,191703.0,191718.0,20000000.0,ok,0.59911875,8,20000,5000,1,False,0.599071875,False,1,,

@@ -1,3 +1,0 @@
-topology,pattern,rate,avg_latency,avg_network_latency,avg_queueing_latency,avg_hops,packets_injected,packets_received,sim_ticks,status,throughput,vcs,sim_cycles,warmup_cycles,seed,dateline,injection_accepted,deadlock_panic,windows,min_window_throughput,last_window_throughput
-Ring,uniform_random,0.1,13.954496141,11.953504231,2.0009919099999998,4.001798,32264.0,32261.0,20000000.0,ok,0.100815625,4,20000,5000,1,True,0.100825,False,1,,
-Torus,uniform_random,0.1,9.101007283000001,7.100945297,2.000061987,2.002541,32264.0,32265.0,20000000.0,ok,0.100828125,4,20000,5000,1,True,0.100825,False,1,,

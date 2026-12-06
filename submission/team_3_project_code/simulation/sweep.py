@@ -241,7 +241,7 @@ def run_one(topology, pattern, rate, seed, args):
 
 
 def main():
-    # Every option is documented in README.md (mode F, option table).
+    # Every option is documented in README.md (Parameters).
     p = argparse.ArgumentParser()
     p.add_argument("--num-cpus", type=int, default=16)
     p.add_argument("--mesh-rows", type=int, default=4)
