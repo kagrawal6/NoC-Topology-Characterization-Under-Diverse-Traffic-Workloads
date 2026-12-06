@@ -105,12 +105,14 @@ Torus          transpose        2.00   9.03  0.667     0.667  link  no
 ```
 
 * `T0` is the zero-load latency in cycles.
-* `bound` is the routing-aware throughput bound \(\theta^* = 1 / \max_c \gamma_c\):
-  route every flow the way Garnet does and take 1 over the load on the busiest
-  link.
+* `bound` is the routing-aware throughput bound, θ* = 1 / (load on the busiest
+  link): route every flow the way Garnet does and see which link carries the
+  most traffic.
 * `predicted` adds the two hardware limits we measured in Garnet. One is at
   the network interface (VCs / 5); the other is the credit round trip on each
   link.
+* `limit` says what sets `predicted`: `link` (the busiest link or its credit
+  limit), `NI` (the network interface), or `none` (no limit below 1.0).
 * `deadlock` says whether the channel dependency graph has a cycle.
 
 Saturation is in packets per core per cycle, the same unit as gem5's

@@ -37,13 +37,14 @@ N = K * K
 
 def mesh():
     G = nx.grid_2d_graph(K, K)
+    # networkx names nodes (x, y); renumber them y * K + x like noc_model
     G = nx.relabel_nodes(G, {(x, y): y * K + x for x, y in G})
     pos = {i: (i % K, i // K) for i in G}
     return G, pos, set(G)
 
 
 def torus():
-    G = nx.grid_2d_graph(K, K, periodic=True)
+    G = nx.grid_2d_graph(K, K, periodic=True)  # periodic = add the wraparound links
     G = nx.relabel_nodes(G, {(x, y): y * K + x for x, y in G})
     pos = {i: (i % K, i // K) for i in G}
     return G, pos, set(G)
@@ -51,23 +52,27 @@ def torus():
 
 def ring():
     G = nx.cycle_graph(N)
+    # place the routers evenly on a circle
     ang = 2 * np.pi * np.arange(N) / N
     pos = {i: (np.cos(a), np.sin(a)) for i, a in enumerate(ang)}
     return G, pos, set(G)
 
 
 def tree():
-    G = nx.balanced_tree(2, int(np.log2(N)))
+    G = nx.balanced_tree(2, int(np.log2(N)))  # heap-numbered binary tree with N leaves
     pos = {}
     depth = int(np.log2(N))
     for v in G:
+        # level in the tree and position within that level give the x, y spot
         level = int(np.floor(np.log2(v + 1)))
         idx = v - (2**level - 1)
         pos[v] = ((idx + 0.5) * 2 ** (depth - level), -level)
+    # the leaves (degree 1) are the routers that host cores
     leaves = {v for v in G if G.degree(v) == 1}
     return G, pos, leaves
 
 
+# figure title -> builder function, in the order the figures show them
 TOPS = {"Mesh 4x4": mesh, "Torus 4x4": torus, "Ring 16": ring, "Binary Tree (16 leaves)": tree}
 
 
@@ -78,6 +83,7 @@ def metrics(G, endpoints):
     ep = sorted(endpoints)
     dists = [d[a][b] for a in ep for b in ep if a != b]
     eb = list(nx.edge_betweenness_centrality(G, normalized=False).values())
+    # lambda2 is the algebraic connectivity: the second-smallest Laplacian eigenvalue
     return {
         "routers": G.number_of_nodes(),
         "links": G.number_of_edges(),
@@ -89,6 +95,7 @@ def metrics(G, endpoints):
 
 
 def main():
+    # print the metrics table and draw one panel per topology
     FIG.mkdir(exist_ok=True)
     fig, axes = plt.subplots(1, 4, figsize=(20, 5),
                              gridspec_kw={"width_ratios": [1, 1, 1, 1.7]})
@@ -101,6 +108,7 @@ def main():
               f"{m['avg_hops']:10.2f}{m['max_betweenness']:8.0f}{m['lambda2']:9.3f}")
         eb = nx.edge_betweenness_centrality(G, normalized=True)
         edges = list(G.edges())
+        # color of each link = its betweenness (lookup works in either direction)
         colors = [eb[e] if e in eb else eb[e[::-1]] for e in edges]
         if name.startswith("Torus"):
             # draw wraparound links as arcs so they are visible
@@ -118,6 +126,7 @@ def main():
         else:
             nx.draw_networkx_edges(G, pos, ax=ax, width=3, edge_color=colors,
                                    edge_cmap=plt.cm.plasma, edge_vmin=0, edge_vmax=0.6)
+        # routers with a core vs. switch-only routers (only the Tree has those)
         core = [v for v in G if v in endpoints]
         switch = [v for v in G if v not in endpoints]
         nx.draw_networkx_nodes(G, pos, nodelist=core, ax=ax, node_size=260,

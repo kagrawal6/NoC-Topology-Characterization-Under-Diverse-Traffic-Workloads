@@ -58,6 +58,7 @@ PREDICTORS = [
     ("ours_cap", "Ours + injection ceiling", lambda t, p, k: nm.capacity_saturation(t, p, k, 4)),
 ]
 
+# plot styles for the two extra Torus layouts, on top of the four main topologies
 WIRE_LABELS = {**LABELS, "TorusUnfolded": "Torus, unfolded", "TorusFolded": "Torus, folded"}
 WIRE_COLORS = {**COLORS, "TorusUnfolded": "#ff7f0e", "TorusFolded": "#8c564b"}
 WIRE_MARKERS = {**MARKERS, "TorusUnfolded": "P", "TorusFolded": "X"}
@@ -76,6 +77,7 @@ def rel_err(pred, sim):
 def cell_saturation(df):
     """Mean over seeds of the saturation rate, per (topology, pattern)."""
     s = saturation_by_seed(df)
+    # average the per-seed saturation; a deadlock in any seed is kept (min rate)
     return (s.groupby(["topology", "pattern"])
             .agg(sim=("simulated_saturation", "mean"),
                  deadlock_rate=("deadlock_rate", "min"),
@@ -83,7 +85,7 @@ def cell_saturation(df):
             .reset_index())
 
 
-# ------------------------------------------------------------------- 2.1
+# ------------------------------------------- graph-only predictors vs. gem5
 
 def baselines():
     """Score every predictor against gem5 saturation (report Table III, Fig. 4).
@@ -96,6 +98,7 @@ def baselines():
     print("=== Graph-only baselines vs. ours (main sweep) ===")
     s = pd.read_csv(RESULTS / "saturation_summary.csv")
     rows = []
+    # one row per cell: gem5 saturation, deadlock flags, then every predictor
     for _, r in s.iterrows():
         row = {"topology": r["topology"], "pattern": r["pattern"],
                "sim": r["simulated_saturation"],
@@ -107,6 +110,7 @@ def baselines():
             row[key] = fn(r["topology"], r["pattern"], K)
         rows.append(row)
     b = pd.DataFrame(rows)
+    # which cells count toward the error averages (see the docstring)
     b["eval27"] = ~b["deadlock_20k"] & (b["pattern"] != "tornado")
     b["eval25"] = b["eval27"] & ~b["deadlock_100k_at_sat"]
     b.to_csv(RESULTS / "baselines_summary.csv", index=False)
@@ -117,6 +121,7 @@ def baselines():
         print(f"{name:34s} {mae(e27[key], e27['sim']):7.3f} {rel_err(e27[key], e27['sim']):6.1f}% "
               f"{mae(e25[key], e25['sim']):7.3f} {rel_err(e25[key], e25['sim']):6.1f}%")
 
+    # one scatter panel per predictor: predicted vs. simulated saturation
     e = b[b["eval27"]]
     fig, axes = plt.subplots(1, len(PREDICTORS), figsize=(22, 4.8), sharey=True)
     for ax, (key, name, _) in zip(axes, PREDICTORS):
@@ -130,6 +135,7 @@ def baselines():
         ax.set_title(f"{name}\nMAE = {mae(e[key], e['sim']):.3f}", fontsize=11)
         ax.set_xlabel("predicted saturation")
         ax.grid(alpha=0.3)
+        # label the two Mesh cells where XY routing makes the difference
         if key in ("betweenness", "routed"):
             for pat in ("transpose", "bit_reverse"):
                 r = e[(e["topology"] == "Mesh_XY") & (e["pattern"] == pat)].iloc[0]
@@ -147,13 +153,14 @@ def baselines():
     return b
 
 
-# ------------------------------------------------------------------- 2.2
+# ----------------------------------------------- ranking topologies (RQ2)
 
 def topology_metrics(topology):
     """Traffic-independent graph metrics (diameter is between cores only)."""
     adj, endpoints = nm.build(topology, K)
+    # networkx copy of the graph so we can use its metric functions
     g = nx.Graph([(u, v) for u in adj for v in adj[u]])
-    ep = set(endpoints)
+    ep = set(endpoints)  # routers that have a core (all but the Tree's inner ones)
     dist = dict(nx.all_pairs_shortest_path_length(g))
     return {
         "diameter": max(dist[a][b] for a in ep for b in ep),
@@ -174,6 +181,7 @@ def rank_correlation(b):
     print("\n=== Rank correlation with simulated saturation, best-topology agreement ===")
     topo_m = {t: topology_metrics(t) for t in nm.TOPOLOGIES}
     b = b.copy()
+    # attach the topology-only metrics and avg hops to every cell
     for m in ["diameter", "bisection_width", "algebraic_connectivity", "max_edge_betweenness"]:
         b[m] = b["topology"].map(lambda t: topo_m[t][m])
     b["avg_hops"] = [nm.avg_hops(nm.traffic(p, K), *nm.build(t, K))
@@ -196,9 +204,11 @@ def rank_correlation(b):
         for p in patterns:
             g = b[b["pattern"] == p]
             score = sign * g[m]
+            # topologies the metric ranks first vs. the ones gem5 ranks first
             picked = set(g["topology"][score >= score.max() - 1e-9])
             best = set(g["topology"][g["sim"] >= g["sim"].max() - STEP / 2])
             agree += picked <= best
+            # check every pair of topologies under this pattern
             rows = list(zip(score, g["sim"]))
             for i in range(len(rows)):
                 for j in range(i + 1, len(rows)):
@@ -218,7 +228,7 @@ def rank_correlation(b):
     return pd.DataFrame(out)
 
 
-# ------------------------------------------------------------------- 2.3
+# ------------------------------------------------- wire-length Torus layouts
 
 def wire():
     """Zero-load latency and saturation of the two wire-length Torus layouts.
@@ -232,22 +242,27 @@ def wire():
     base = pd.read_csv(RESULTS / "main_sweep.csv")
     variants = pd.read_csv(RESULTS / "wire_sweep.csv")
     df = pd.concat([base, variants], ignore_index=True)
+    # measured zero-load latency = latency at the lowest rate, mean over seeds
     low = df[df["rate"] == df["rate"].min()]
     t0 = low.groupby(["topology", "pattern"])["avg_latency"].mean().reset_index(name="t0_sim")
+    # T_NI: average gap between measured T0 and the routed path latency
     overhead = float(np.mean([r.t0_sim - nm.routed_latency(r.topology, r.pattern, K, 0)
                               for r in t0[t0["topology"].isin(nm.TOPOLOGIES)].itertuples()]))
     print(f"overhead calibrated on the 32 one-cycle-link cells: {overhead:.2f} cycles "
           "(NI + NI links); not refit for the variants")
+    # the three latency predictors, all with the same overhead
     for col, fn in [("t0_hops", nm.hop_latency), ("t0_shortest", nm.shortest_latency),
                     ("t0_routed", nm.routed_latency)]:
         t0[col] = [fn(t, p, K, overhead) for t, p in zip(t0["topology"], t0["pattern"])]
 
     sat = cell_saturation(df)
+    # saturation predicted as if every link were 1 cycle vs. with real wire lengths
     sat["pred_no_wire"] = [nm.capacity_saturation(nm.base_topology(t), p, K, 4)
                            for t, p in zip(sat["topology"], sat["pattern"])]
     sat["pred_wire"] = [nm.capacity_saturation(t, p, K, 4) for t, p in zip(sat["topology"], sat["pattern"])]
     w = t0.merge(sat, on=["topology", "pattern"])
 
+    # the 16-VC runs, where long links should no longer hit the credit limit
     v16_path = RESULTS / "wire_sweep_vc16.csv"
     if v16_path.exists():
         s16 = cell_saturation(pd.read_csv(v16_path)).rename(
@@ -258,7 +273,7 @@ def wire():
                     on=["topology", "pattern"], how="left")
     w.to_csv(RESULTS / "wire_summary.csv", index=False)
 
-    var = w[w["topology"].isin(nm.WIRE_VARIANTS)]
+    var = w[w["topology"].isin(nm.WIRE_VARIANTS)]  # only the two new layouts
     print("zero-load latency on the 16 wire-variant cells (cycles):")
     for col, name in [("t0_hops", "hop count only"), ("t0_shortest", "lowest-latency paths"),
                       ("t0_routed", "ours: routed paths + wire latency")]:
@@ -268,7 +283,7 @@ def wire():
     print("uniform zero-load latency: " + ", ".join(
         f"{WIRE_LABELS[t]} {uni.loc[t, 't0_sim']:.2f}" for t in
         ["Mesh_XY", "Torus", "TorusUnfolded", "TorusFolded", "Ring", "Tree"]))
-    ok = ~var["deadlock_rate"].notna()
+    ok = ~var["deadlock_rate"].notna()  # leave deadlocked cells out of the MAE
     print(f"saturation on wire-variant cells without deadlock (n={ok.sum()}): "
           f"wire-unaware model MAE = {mae(var[ok]['pred_no_wire'], var[ok]['sim']):.3f}, "
           f"wire-aware (per-link capacity) MAE = {mae(var[ok]['pred_wire'], var[ok]['sim']):.3f}")
@@ -280,6 +295,7 @@ def wire():
     cols += [c for c in ("sim_vc16", "pred_wire_vc16") if c in var]
     print(var[cols].round(3).to_string(index=False))
 
+    # figure: A latency predictions, B latency per layout, C saturation predictions
     fig, axes = plt.subplots(1, 3, figsize=(18, 5.2))
     ax = axes[0]
     for col, name, mk in [("t0_hops", "hop count only", "o"), ("t0_shortest", "lowest-latency paths", "s"),
@@ -328,7 +344,7 @@ def wire():
     return w
 
 
-# ------------------------------------------------------------------- 2.4
+# ------------------------------------------------- saturation vs. VC count
 
 def vc_sweep():
     """Saturation at 1, 2, 4, 8, 16 VCs vs. Eq. 5 and vs. a fixed 0.8 cap.
@@ -345,18 +361,20 @@ def vc_sweep():
             frames.append(pd.read_csv(p))
     df = pd.concat(frames, ignore_index=True)
     parts = []
+    # measured saturation per cell, separately for each VC count
     for vcs, g in df.groupby("vcs"):
         s = cell_saturation(g)
         s["vcs"] = vcs
         parts.append(s)
     s = pd.concat(parts, ignore_index=True)
+    # three predictions: bound alone, our VC-aware model, and the bound with a fixed 0.8 cap
     s["theta_star"] = [nm.routed_saturation(t, p, K) for t, p in zip(s["topology"], s["pattern"])]
     s["pred"] = [nm.capacity_saturation(t, p, K, v)
                  for t, p, v in zip(s["topology"], s["pattern"], s["vcs"])]
     s["pred_fixed_cap"] = np.minimum(s["theta_star"], 0.8)
     s.to_csv(RESULTS / "vc_summary.csv", index=False)
 
-    ev = s[(s["pattern"] != "tornado") & s["deadlock_rate"].isna()]
+    ev = s[(s["pattern"] != "tornado") & s["deadlock_rate"].isna()]  # cells used for the MAE
     print(f"{'VCs':>4s} {'cells':>6s} {'MAE ours(VCs)':>14s} {'MAE min(Θ*,0.8)':>16s} {'deadlocked cells':>17s}")
     for v, g in ev.groupby("vcs"):
         dl = s[(s["vcs"] == v) & s["deadlock_rate"].notna()]
@@ -369,6 +387,7 @@ def vc_sweep():
     print("ratio simulated / Θ* (contention gap), uniform random:")
     print((pivot.div(s[s["pattern"] == "uniform_random"].groupby("topology")["theta_star"].first(),
                      axis=0)).round(2).to_string())
+    # the cells where our model is furthest off
     worst = ev.assign(err=(ev["pred"] - ev["sim"]).abs()).sort_values("err", ascending=False).head(8)
     print("largest errors of ours(VCs):")
     print(worst[["topology", "pattern", "vcs", "theta_star", "pred", "sim"]].round(3).to_string(index=False))
@@ -403,7 +422,7 @@ def vc_sweep():
     return s
 
 
-# ------------------------------------------------------------------- 2.5
+# ------------------------------------------------- latency below saturation
 
 def queue_latency(topology, pattern, rate, overhead, vcs=4):
     """T0 plus M/D/1 waiting at every link on the routed path and at the NI.
@@ -421,11 +440,13 @@ def queue_latency(topology, pattern, rate, overhead, vcs=4):
     total = sum(T.values()) / (K * K)  # packets per core per unit rate
     wait = 0.0
     for l, g in load.items():
+        # cycles per packet on this link, and how busy the link is at this rate
         service = 1 / nm.link_capacity(nm.link_latency(topology, K, *l), vcs)
         rho = rate * g * service
         if rho >= 1:
             return np.inf
         wait += g * rho * service / (2 * (1 - rho))
+    # the NI is one more queue that every packet goes through
     service = 1 / nm.injection_ceiling(vcs)
     rho = rate * total * service
     if rho >= 1:
@@ -450,7 +471,7 @@ def latency_vs_load(overhead):
     for ax, (t, p) in zip(axes.flat, cases):
         g = df[(df["topology"] == t) & (df["pattern"] == p)].sort_values("rate")
         s = sat.loc[(t, p), "simulated_saturation"]
-        g = g[g["rate"] < s]
+        g = g[g["rate"] < s]  # only rates below the measured saturation
         pred = np.array([queue_latency(t, p, r, overhead) for r in g["rate"]])
         t0 = np.array([nm.routed_latency(t, p, K, overhead)] * len(g))
         below = g["rate"] <= 0.9 * s
@@ -475,6 +496,7 @@ def latency_vs_load(overhead):
 
 
 def main():
+    # each step prints one section; the wire and VC steps are skipped if their CSVs are missing
     FIG.mkdir(exist_ok=True)
     b = baselines()
     rank_correlation(b)

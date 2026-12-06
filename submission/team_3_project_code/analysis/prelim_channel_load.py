@@ -30,8 +30,8 @@ import numpy as np
 
 import noc_model as nm
 
-K = 8
-N = K * K
+K = 8      # 8x8 grid
+N = K * K  # 64 nodes
 
 PATTERNS = [
     "uniform_random",
@@ -49,6 +49,7 @@ def graph_metrics():
     """Structural metrics of the 64-node graphs (links, degree, diameter,
     average shortest path, algebraic connectivity lambda2, and how uneven
     edge betweenness is)."""
+    # networkx versions of each 64-node topology
     undirected = {
         "Ring-64": nx.cycle_graph(N),
         "Mesh 8x8": nx.grid_2d_graph(K, K),
@@ -61,7 +62,7 @@ def graph_metrics():
     for name, G in undirected.items():
         degs = [deg for _, deg in G.degree()]
         eb = list(nx.edge_betweenness_centrality(G, normalized=False).values())
-        lam2 = sorted(nx.laplacian_spectrum(G))[1]
+        lam2 = sorted(nx.laplacian_spectrum(G))[1]  # second-smallest Laplacian eigenvalue
         print(f"{name:20s}{G.number_of_edges():7d}{f'{min(degs)}-{max(degs)}':>9s}"
               f"{nx.diameter(G):6d}{nx.average_shortest_path_length(G):7.2f}"
               f"{lam2:9.3f}{max(eb) / np.mean(eb):14.2f}")
@@ -69,6 +70,7 @@ def graph_metrics():
 
 def throughput_table():
     """theta* for each topology/routing pair under each traffic pattern."""
+    # (label, route function) pairs; each route function comes from noc_model
     configs = [
         ("Ring-64, minimal", nm.all_shortest_paths(nm.ring(N))),
         ("Mesh, XY (DOR)", nm.dimension_order(K)),
@@ -80,6 +82,7 @@ def throughput_table():
     print("\nIdeal saturation throughput theta* (flits/node/cycle)")
     print(f"{'topology / routing':28s}" + "".join(f"{p[:10]:>11s}" for p in PATTERNS))
     for name, route in configs:
+        # theta* = 1 / busiest channel load, for every pattern
         row = [nm.saturation(nm.link_loads(nm.traffic(p, K), route)) for p in PATTERNS]
         print(f"{name:28s}" + "".join(f"{v:11.3f}" for v in row))
 

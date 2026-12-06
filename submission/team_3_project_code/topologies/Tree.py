@@ -26,13 +26,15 @@ class Tree(SimpleTopology):
     description = "Tree"
 
     def __init__(self, controllers):
+        # every controller gem5 created (the L1 caches and the directories)
         self.nodes = controllers
 
+    # called by gem5 to create the routers and links of the network
     def makeTopology(self, options, network, IntLink, ExtLink, Router):
         num_leaves = options.num_cpus
         assert num_leaves & (num_leaves - 1) == 0, "num_cpus must be 2^k"
-        num_routers = 2 * num_leaves - 1
-        first_leaf = num_leaves - 1
+        num_routers = 2 * num_leaves - 1  # leaves plus internal routers
+        first_leaf = num_leaves - 1  # in heap order the leaves come last
         link_latency = options.link_latency
         router_latency = options.router_latency
 
@@ -44,6 +46,7 @@ class Tree(SimpleTopology):
 
         link_count = 0
         ext_links = []
+        # NI links go to the leaves only: cache i and directory i on leaf i
         for i, n in enumerate(self.nodes):
             ext_links.append(
                 ExtLink(
@@ -60,6 +63,7 @@ class Tree(SimpleTopology):
         int_links = []
         for child in range(1, num_routers):
             parent = (child - 1) // 2
+            # port name on the parent: odd children hang on the left
             side = "Left" if child % 2 == 1 else "Right"
             for src, dst, out_dir, in_dir in [
                 (child, parent, "Up", side),

@@ -41,6 +41,7 @@ FIG = ROOT / "figures"
 K = 4
 MAX_RATE = 0.8  # the Milestone 1 sweep stopped at 0.8 (the final sweeps go to 1.0)
 
+# plot styling per topology, also imported by the other figure scripts
 LABELS = {"Mesh_XY": "Mesh", "Torus": "Torus", "Ring": "Ring", "Tree": "Tree"}
 COLORS = {"Mesh_XY": "#1f77b4", "Torus": "#2ca02c", "Ring": "#d62728", "Tree": "#9467bd"}
 MARKERS = {"Mesh_XY": "s", "Torus": "D", "Ring": "o", "Tree": "^"}
@@ -62,7 +63,8 @@ def summarize(df):
     rows = []
     for (topo, pat), g in df.groupby(["topology", "pattern"]):
         g = g.sort_values("rate")
-        t0 = g["avg_latency"].iloc[0]
+        t0 = g["avg_latency"].iloc[0]  # latency at the lowest rate
+        # all rates where the network is past saturation; the first one counts
         unstable = g[(g["avg_latency"] > 3 * t0) | (g["throughput"] < 0.95 * g["rate"])]
         # Collapse relative to the best throughput already reached, not to the
         # offered rate: a network that saturates below 0.1 is slow, not deadlocked.
@@ -86,6 +88,7 @@ def main():
     s = summarize(df)
     s.to_csv(ROOT / "results" / "prelim_saturation_summary.csv", index=False)
 
+    # least-squares line through (hops, zero-load latency) and its R^2
     slope, intercept = np.polyfit(s["avg_hops"], s["zero_load_latency"], 1)
     fit = slope * s["avg_hops"] + intercept
     r2 = 1 - ((s["zero_load_latency"] - fit) ** 2).sum() / (
@@ -98,9 +101,11 @@ def main():
     ax = axes[0]
     for topo in LABELS:
         g = df[(df["topology"] == topo) & (df["pattern"] == "uniform_random")].sort_values("rate")
+        # drop points far past saturation so the curves stay readable
         ok = g[(g["avg_latency"] <= 60) & (g["throughput"] >= 0.5 * g["rate"])]
         ax.plot(ok["rate"], ok["avg_latency"], marker=MARKERS[topo], color=COLORS[topo],
                 lw=2, ms=4, label=LABELS[topo])
+    # mark where the Ring deadlocks under uniform traffic
     dl = s[(s["topology"] == "Ring") & (s["pattern"] == "uniform_random")]["deadlock_rate"].iloc[0]
     if not np.isnan(dl):
         ax.axvline(dl, color=COLORS["Ring"], ls=":", lw=1.5)
@@ -130,6 +135,7 @@ def main():
 
     # (C) predicted vs. simulated saturation
     ax = axes[2]
+    # cells predicted at or above 0.8 can't be checked with a sweep ending at 0.8
     shown = s[s["predicted_saturation"] < MAX_RATE]
     for topo in LABELS:
         g = shown[shown["topology"] == topo]
@@ -161,6 +167,7 @@ def main():
     # Same cells as the report's saturation table: tornado is merged into
     # neighbor (identical at 4x4) and deadlocked cells are excluded.
     err = s[(s["pattern"] != "tornado") & s["deadlock_rate"].isna()]
+    # absolute error per cell
     diff = (err["simulated_saturation"] - err["predicted_saturation"]).abs()
     print(f"saturation prediction over {len(err)} cells (no tornado, no deadlock): "
           f"MAE = {diff.mean():.3f}, "

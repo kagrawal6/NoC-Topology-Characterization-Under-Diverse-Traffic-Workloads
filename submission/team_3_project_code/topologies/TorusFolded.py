@@ -21,5 +21,6 @@ from topologies.Torus import Torus
 class TorusFolded(Torus):
     description = "TorusFolded"
 
+    # only the router-to-router link latency differs from Torus
     def int_latency(self, options, span):
         return options.link_latency * 2

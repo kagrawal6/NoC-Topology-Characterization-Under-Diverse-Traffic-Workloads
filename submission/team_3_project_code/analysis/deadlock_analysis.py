@@ -41,7 +41,8 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
 FIG = ROOT / "figures"
 K = 4
-RING_TOPOLOGIES = ["Ring", "Torus"]
+RING_TOPOLOGIES = ["Ring", "Torus"]  # the topologies with wraparound links
+# short pattern names for the figure axes
 SHORT = {"uniform_random": "uniform", "transpose": "transpose",
          "bit_complement": "bit-comp.", "bit_reverse": "bit-rev.",
          "bit_rotation": "bit-rot.", "shuffle": "shuffle", "tornado": "tornado",
@@ -54,6 +55,7 @@ def load(glob):
     if not frames:
         return None
     df = pd.concat(frames, ignore_index=True)
+    # older CSVs were written before the dateline option existed (always off)
     if "dateline" not in df:
         df["dateline"] = False
     return df
@@ -61,14 +63,14 @@ def load(glob):
 
 def deadlock_counts(df):
     """deadlocked / runs per (topology, pattern, vcs)."""
-    df = df.assign(collapsed=collapsed(df))
+    df = df.assign(collapsed=collapsed(df))  # True for every deadlocked run
     return (df.groupby(["topology", "pattern", "vcs"])
             .agg(runs=("seed", "count"), deadlocked=("collapsed", "sum"),
                  throughput=("throughput", "mean"))
             .reset_index())
 
 
-# ------------------------------------------------------------------- 3.1, 3.2
+# --------------------------------------- dependency cycles vs. deadlock
 
 def cdg_summary():
     """Build the CDG of every (topology, pattern), look for a cycle, and line
@@ -82,12 +84,14 @@ def cdg_summary():
     rows = []
     for topo in nm.TOPOLOGIES:
         for pat in nm.PATTERNS:
+            # build the CDG of this cell and look for a cycle
             g = nm.channel_dependency_graph(topo, pat, K)
             cycle = nm.find_cycle(g)
             row = {"topology": topo, "pattern": pat, "channels": len(g),
                    "dependencies": sum(len(v) for v in g.values()),
                    "cdg_cyclic": cycle is not None,
                    "cycle_length": len(cycle) if cycle else 0}
+            # with dateline classes, the Ring/Torus CDG should become acyclic
             if topo in RING_TOPOLOGIES:
                 dl = nm.find_cycle(nm.channel_dependency_graph(topo, pat, K, dateline=True))
                 row["cdg_cyclic_dateline"] = dl is not None
@@ -100,6 +104,7 @@ def cdg_summary():
                        ignore_index=True)
     stress = stress[~stress["dateline"]]
     counts = deadlock_counts(stress)
+    # one deadlocked/runs column pair per VC count, joined onto the CDG table
     for v in sorted(counts["vcs"].unique()):
         c = counts[counts["vcs"] == v]
         s = s.merge(c[["topology", "pattern", "deadlocked", "runs"]]
@@ -108,12 +113,14 @@ def cdg_summary():
     long = pd.read_csv(RESULTS / "saturation_summary.csv")
     s = s.merge(long[["topology", "pattern", "long100k_deadlock_rate"]],
                 on=["topology", "pattern"], how="left")
+    # totals over all VC counts
     dl_cols = [c for c in s.columns if c.startswith("deadlocked_vc")]
     run_cols = [c for c in s.columns if c.startswith("runs_vc")]
     s["deadlocked"] = s[dl_cols].sum(axis=1, min_count=1)
     s["runs"] = s[run_cols].sum(axis=1, min_count=1)
     print(s.drop(columns=["channels", "dependencies"]).to_string(index=False))
 
+    # the main test: cyclic cells may deadlock, acyclic cells never should
     tested = s[s["runs"] > 0]
     cyc, acyc = tested[tested["cdg_cyclic"]], tested[~tested["cdg_cyclic"]]
     print(f"\ncells stress-tested: {len(tested)}")
@@ -136,7 +143,7 @@ def cdg_summary():
     return s
 
 
-# ------------------------------------------------------------------------ 3.3
+# ------------------------------------------------------------ dateline VCs
 
 def dateline_stress():
     """Deadlocked runs with dateline VCs vs. the same cells without them."""
@@ -149,6 +156,7 @@ def dateline_stress():
                                   load("cdg_stress_vc*.csv")) if d is not None],
                      ignore_index=True)
     keys = ["topology", "pattern", "vcs"]
+    # same cells side by side: with dateline (dl) and without (base)
     t = deadlock_counts(dl).merge(
         deadlock_counts(base).rename(columns={"runs": "runs_no_dl", "deadlocked": "deadlocked_no_dl",
                                               "throughput": "throughput_no_dl"}),
@@ -159,6 +167,7 @@ def dateline_stress():
              "throughput_no_dl", "throughput"]].round(3).to_string(index=False))
     print(f"dateline runs deadlocked: {int(t['deadlocked'].sum())} / {int(t['runs'].sum())}; "
           f"same cells without dateline: {int(t['deadlocked_no_dl'].sum())} / {int(t['runs_no_dl'].sum())}")
+    # cells the dateline fixed vs. cells that still deadlock
     residual = t[(t["deadlocked"] > 0) & (t["deadlocked_no_dl"] > 0)]
     fixed = t[(t["deadlocked"] == 0) & (t["deadlocked_no_dl"] > 0)]
     print(f"  fixed (were deadlocking, now 0): {len(fixed)} cells; "
@@ -181,6 +190,7 @@ def dateline_throughput():
     and with the no-dateline model. Writes results/dateline_summary.csv.
     """
     print("\n=== Saturation with dateline VCs (5k warm-up, 20k cycles, seed 1) ===")
+    # the matching runs without dateline, at the same VC count
     baselines = {4: pd.read_csv(RESULTS / "main_sweep.csv").query("seed == 1"),
                  8: pd.read_csv(RESULTS / "vc_sweep_vc8.csv")}
     parts = []
@@ -192,6 +202,7 @@ def dateline_throughput():
         no = cell_saturation(base[base["topology"].isin(RING_TOPOLOGIES)])
         t = dl.merge(no, on=["topology", "pattern"], suffixes=("", "_no_dl"))
         t["vcs"] = v
+        # model with dateline classes vs. the same model without them
         t["predicted"] = [nm.dateline_saturation(r.topology, r.pattern, K, v) for r in t.itertuples()]
         t["predicted_no_dl"] = [nm.capacity_saturation(r.topology, r.pattern, K, v)
                                 for r in t.itertuples()]
@@ -208,6 +219,7 @@ def dateline_throughput():
     for v, g in t.groupby("vcs"):
         err = (g["simulated_saturation"] - g["predicted"]).abs()
         err_no = (g["simulated_saturation"] - g["predicted_no_dl"]).abs()
+        # cells where splitting the VCs actually lowers the prediction
         changed = g[(g["predicted"] - g["predicted_no_dl"]).abs() > 1e-9]
         print(f"\n{v} VCs, dateline: MAE {err.mean():.3f} with VC classes in the model, "
               f"{err_no.mean():.3f} without ({len(g)} cells); "
@@ -218,6 +230,7 @@ def dateline_throughput():
             print(f"  on those cells: MAE {ch_err.mean():.3f} with classes, {ch_err_no.mean():.3f} without")
         print(f"  dateline cells that deadlocked: {int(g['deadlock_rate'].notna().sum())}; "
               f"without dateline: {int(g['deadlock_rate_no_dl'].notna().sum())}")
+        # the dateline should not change latency at low load
         dt0 = (g["zero_load_latency"] - g["zero_load_latency_no_dl"]).abs().max()
         print(f"  max change in zero-load latency: {dt0:.3f} cycles")
 
@@ -231,6 +244,7 @@ def dateline_throughput():
 
 def ring_position(a, b, n, radius):
     """Midpoint angle of link a -> b on a ring of n routers drawn as a circle."""
+    # halfway between the two routers, measured clockwise from the top
     mid = a + 0.5 if (b - a) % n == 1 else b + 0.5
     theta = math.pi / 2 - 2 * math.pi * mid / n
     return radius * math.cos(theta), radius * math.sin(theta)
@@ -245,18 +259,22 @@ def draw_ring_cdg(ax, dateline):
     """
     n = K * K
     g = nm.channel_dependency_graph("Ring", "uniform_random", K, dateline=dateline)
+    # keep only clockwise channels (a -> a + 1) so the drawing stays readable
     cw = {c: deps for c, deps in g.items() if (c[1] - c[0]) % n == 1}
 
+    # class 0 channels on the inner circle, class 1 on the outer one
     def pos(c):
         r = 1.0 if not dateline or c[2] == 0 else 1.35
         return ring_position(c[0], c[1], n, r)
 
+    # the routers, drawn as numbered circles inside the channels
     for i in range(n):
         t = math.pi / 2 - 2 * math.pi * i / n
         ax.plot(0.62 * math.cos(t), 0.62 * math.sin(t), "o", color="0.8", ms=12, zorder=1)
         ax.text(0.62 * math.cos(t), 0.62 * math.sin(t), str(i), ha="center", va="center",
                 fontsize=8, zorder=2)
     cycle = nm.find_cycle(cw)
+    # consecutive pairs of the cycle (wrapping around) are the red arrows
     on_cycle = set(zip(cycle, cycle[1:] + cycle[:1])) if cycle else set()
     for c, deps in cw.items():
         for d in deps:
@@ -301,6 +319,7 @@ def plot_cdg(s):
                       "(class 0 never wraps; class 1 never reaches the dateline again)",
                       fontsize=11)
 
+    # panel C: one colored square per cell, with deadlocked/runs written on it
     ax = axes[2]
     topos, pats = nm.TOPOLOGIES, nm.PATTERNS
     grid = np.zeros((len(topos), len(pats)))
@@ -329,6 +348,7 @@ def plot_dateline(t):
     """figures/dateline.png: Ring uniform throughput curves and model vs. gem5."""
     fig, axes = plt.subplots(1, 2, figsize=(13, 5))
     ax = axes[0]
+    # (CSV, VCs, dateline on, label, color, line style)
     curves = [("main_sweep.csv", 4, False, "No dateline, 4 VCs", "#d62728", ":"),
               ("dateline_sweep_vc4.csv", 4, True, "Dateline, 4 VCs (2 per class)", "#2ca02c", ":"),
               ("vc_sweep_vc8.csv", 8, False, "No dateline, 8 VCs", "#d62728", "-"),
@@ -342,7 +362,7 @@ def plot_dateline(t):
         if "seed" in g and g["seed"].notna().any():
             g = g[g["seed"] == 1]
         g = g.sort_values("rate")
-        g.loc[g["deadlock_panic"], "throughput"] = 0.0
+        g.loc[g["deadlock_panic"], "throughput"] = 0.0  # panicked runs delivered nothing
         ax.plot(g["rate"], g["throughput"], ls=ls, color=color, lw=2, label=label)
     ax.plot([0, 1], [0, 1], color="0.8", lw=1)
     ax.axhline(nm.routed_saturation("Ring", "uniform_random", K), color="0.4", lw=1, ls="--")
@@ -354,6 +374,7 @@ def plot_dateline(t):
     ax.set_title("(A) Ring, uniform: the dateline removes the collapse", fontsize=11)
     ax.legend(fontsize=8, loc="upper right")
 
+    # panel B: filled markers are 8 VCs, hollow ones 4 VCs
     ax = axes[1]
     for (topo, v), g in t.groupby(["topology", "vcs"]):
         ax.scatter(g["predicted"], g["simulated_saturation"], marker=MARKERS[topo],
@@ -374,6 +395,7 @@ def plot_dateline(t):
 
 
 def main():
+    # CDG table and figure, then the two dateline experiments
     s = cdg_summary()
     plot_cdg(s)
     dateline_stress()

@@ -42,18 +42,21 @@ import sys
 import noc_model as nm
 
 NI_OVERHEAD = 5.03  # cycles; T_NI fitted once on our 32 one-cycle-link gem5 cells
-ALL_TOPOLOGIES = nm.TOPOLOGIES + list(nm.WIRE_VARIANTS)
+ALL_TOPOLOGIES = nm.TOPOLOGIES + list(nm.WIRE_VARIANTS)  # the 4 main ones + 2 Torus layouts
 
 
 def predict(topology, pattern, k, vcs, dateline):
     """Prediction row for one (topology, pattern) as a dict."""
     adj, endpoints = nm.build(topology, k)
+    # saturation with the measured hardware limits (VCs split in two with a dateline)
     if dateline:
         predicted = nm.dateline_saturation(topology, pattern, k, vcs)
     else:
         predicted = nm.capacity_saturation(topology, pattern, k, vcs)
     ni = nm.injection_ceiling(vcs)
+    # if the prediction equals the NI limit, the NI is the bottleneck; otherwise a link is
     limit = "none" if predicted >= 1.0 else ("NI" if predicted == ni else "link")
+    # deadlock is possible only if the channel dependency graph has a cycle
     cycle = nm.find_cycle(nm.channel_dependency_graph(topology, pattern, k, dateline))
     return {
         "topology": topology,
@@ -78,6 +81,7 @@ def main():
                    help="dateline VC classes on Ring/Torus links (needs an even --vcs)")
     args = p.parse_args()
 
+    # the traffic patterns are defined on a power-of-2 grid, like in Garnet
     if args.k < 2 or args.k & (args.k - 1):
         sys.exit("--k must be a power of 2 (2, 4, 8, ...)")
     if args.vcs < 1:
@@ -85,6 +89,7 @@ def main():
     if args.dateline and (args.vcs % 2 or set(args.topologies) - {"Ring", "Torus", *nm.WIRE_VARIANTS}):
         sys.exit("--dateline needs an even --vcs and only Ring/Torus topologies")
 
+    # header line, then one row per (topology, pattern)
     print(f"{args.k * args.k} cores, {args.vcs} VCs per vnet"
           + (", dateline VC classes" if args.dateline else ""))
     print(f"{'topology':14s} {'pattern':15s} {'hops':>5s} {'T0':>6s} {'bound':>6s} "

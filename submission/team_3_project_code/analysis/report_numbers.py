@@ -60,17 +60,19 @@ EXPERIMENTS = [
 ]
 
 
+# mean absolute error between two pandas columns
 def mae(pred, sim):
     return (pred - sim).abs().mean()
 
 
+# routers, links, degree, diameter, average hops, and bisection per topology
 def table1():
     print("=== Table I: structural properties (16 cores) ===")
     print(f"{'':8s} {'routers':>7s} {'links':>5s} {'degree':>6s} {'diam':>4s} "
           f"{'avg hops':>8s} {'bisection':>9s}")
     for t in nm.TOPOLOGIES:
         adj, ep = nm.build(t, K)
-        g = nx.Graph([(u, v) for u in adj for v in adj[u]])
+        g = nx.Graph([(u, v) for u in adj for v in adj[u]])  # networkx copy of the graph
         # hop counts between distinct cores (the Tree's switches are not cores)
         hops = [nx.shortest_path_length(g, a, b) for a in ep for b in ep if a != b]
         degs = [g.degree(n) for n in g]
@@ -80,6 +82,7 @@ def table1():
               f"{max(hops):4d} {sum(hops) / len(hops):8.2f} {bisection:9d}")
 
 
+# number of gem5 runs per experiment = number of rows in its CSVs
 def run_counts():
     print("\n=== Table II: simulation runs (rows in each CSV) ===")
     total = 0
@@ -90,18 +93,20 @@ def run_counts():
     print(f"  {'Total':28s} {total:6,d}")
 
 
+# straight-line fit of zero-load latency against average hop count
 def latency_fit():
     print("\n=== RQ1: least-squares fit T0 = a * hops + b over the 32 cells ===")
     # same fit as prelim_results.py, but on the final 3-seed, 5k-warm-up data
     s = pd.read_csv(RESULTS / "saturation_summary.csv")
     a, b = np.polyfit(s["avg_hops"], s["zero_load_latency"], 1)
-    resid = s["zero_load_latency"] - (a * s["avg_hops"] + b)
+    resid = s["zero_load_latency"] - (a * s["avg_hops"] + b)  # distance from the line
     t0 = s["zero_load_latency"]
     r2 = 1 - (resid ** 2).sum() / ((t0 - t0.mean()) ** 2).sum()
     print(f"  T0 = {a:.3f} * hops + {b:.3f} cycles, R^2 = {r2:.5f}, "
           f"largest residual {resid.abs().max():.3f} cycles")
 
 
+# MAE again without the neighbor cells, which every predictor gets right
 def neighbor_excluded():
     print("\n=== RQ2: MAE on the 27 cells without the 4 neighbor cells ===")
     b = pd.read_csv(RESULTS / "baselines_summary.csv")
@@ -111,6 +116,7 @@ def neighbor_excluded():
           f"betweenness {mae(e['betweenness'], e['sim']):.3f}")
 
 
+# how much of the error comes from measuring saturation on a 0.025 grid
 def grid_rounding():
     print("\n=== Limitations: rounding predictions up to the 0.025 rate grid ===")
     b = pd.read_csv(RESULTS / "baselines_summary.csv")
@@ -126,6 +132,7 @@ def grid_rounding():
               f"{mae(rounded, e['sim']):.3f} after rounding")
 
 
+# at 16 VCs the hardware limits are gone, so any gap to theta* is router contention
 def vc16_residual():
     print("\n=== RQ3: router contention at 16 VCs ===")
     s = pd.read_csv(RESULTS / "vc_summary.csv")
@@ -138,6 +145,7 @@ def vc16_residual():
     print("  cells outside:")
     print(s16[~close][["topology", "pattern", "theta_star", "sim", "ratio"]]
           .sort_values("ratio").round(3).to_string(index=False))
+    # Mesh uniform levels off below 1.0 even with 16 VCs
     d = pd.read_csv(RESULTS / "vc_sweep_vc16.csv")
     g = d[(d["topology"] == "Mesh_XY") & (d["pattern"] == "uniform_random") & (d["rate"] >= 0.8)]
     print(f"  Mesh uniform, 16 VCs, offered >= 0.8: mean throughput "
@@ -145,6 +153,7 @@ def vc16_residual():
           f"max {g['throughput'].max():.3f})")
 
 
+# model-only prediction of how uniform saturation changes from 16 to 64 cores
 def scaling():
     print("\n=== Real world: uniform saturation, 16 vs. 64 cores (MODEL ONLY) ===")
     for t in nm.TOPOLOGIES:
@@ -154,6 +163,7 @@ def scaling():
     print("  (64-core values are graph predictions; we did not simulate 64 cores)")
 
 
+# wall-clock time of the model for all 32 cells (to compare with hours of gem5)
 def runtime():
     print("\n=== Real world: model runtime for all 32 cells (depends on the machine) ===")
     t0 = time.perf_counter()
@@ -162,6 +172,7 @@ def runtime():
             nm.routed_saturation(t, p, K)
             nm.find_cycle(nm.channel_dependency_graph(t, p, K))
     print(f"  routed model + CDG check: {time.perf_counter() - t0:.3f} s")
+    # same again with every predictor from Table III
     t0 = time.perf_counter()
     for t in nm.TOPOLOGIES:
         for p in nm.PATTERNS:

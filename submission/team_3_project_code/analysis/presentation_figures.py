@@ -37,10 +37,12 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
 OUT = ROOT / "figures" / "presentation"
 
+# colors of the slide deck: background, text, dimmed text, and the accents
 BG, FG, DIM = "#000000", "#FFFFFF", "#8E8E93"
 LIME, ORANGE, GRAY = "#D9F99D", "#F4895F", "#6E6E73"
 UNIT = "packets / node / cycle"
 
+# dark theme and large fonts for every slide figure
 plt.rcParams.update({
     "figure.facecolor": BG, "axes.facecolor": BG, "savefig.facecolor": BG,
     "text.color": FG, "axes.labelcolor": FG, "axes.edgecolor": DIM,
@@ -51,6 +53,7 @@ plt.rcParams.update({
 })
 
 
+# write one figure to figures/presentation/ and free its memory
 def save(fig, name):
     OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / name, dpi=200, bbox_inches="tight")
@@ -65,10 +68,12 @@ def ring_uniform(csv):
     return d["rate"], d["throughput"]
 
 
+# best graph metric vs. our model, predicted vs. gem5 saturation
 def result1_accuracy():
     b = pd.read_csv(RESULTS / "baselines_summary.csv")
     b = b[b["eval27"]]
-    mt = b[(b.topology == "Mesh_XY") & (b.pattern == "transpose")].iloc[0]
+    mt = b[(b.topology == "Mesh_XY") & (b.pattern == "transpose")].iloc[0]  # highlighted in orange
+    # (CSV column, title, marker color, title color)
     panels = [("betweenness", "Best graph metric (betweenness)", GRAY, FG),
               ("ours_cap", "Ours (routing + injection limit)", LIME, LIME)]
     fig, axes = plt.subplots(1, 2, figsize=(14, 6.6), sharey=True)
@@ -92,6 +97,7 @@ def result1_accuracy():
     save(fig, "result1_accuracy.png")
 
 
+# Ring uniform throughput with and without dateline VCs
 def result3_dateline():
     fig, ax = plt.subplots(figsize=(12, 6.2))
     ax.plot([0, 0.4], [0, 0.4], ":", color=DIM, lw=1.5)
@@ -112,13 +118,15 @@ def result3_dateline():
     save(fig, "result3_dateline.png")
 
 
+# Mesh uniform at 16 VCs stops below the graph prediction of 1.0
 def limitation_contention():
     d = pd.read_csv(RESULTS / "vc_sweep_vc16.csv")
     d = d[(d.topology == "Mesh_XY") & (d.pattern == "uniform_random")].sort_values("rate")
-    plateau = d[d["rate"] >= 0.8]["throughput"].mean()
+    plateau = d[d["rate"] >= 0.8]["throughput"].mean()  # where the curve levels off
     fig, ax = plt.subplots(figsize=(12, 6.2))
     ax.axhline(1.0, ls="--", color=LIME, lw=3)
     ax.text(0.02, 1.03, "graph prediction 1.0", color=LIME)
+    # shade the gap between the prediction and what gem5 reaches
     ax.fill_between([0.74, 1.0], plateau, 1.0, color=ORANGE, alpha=0.25, lw=0)
     ax.text(0.87, (plateau + 1.0) / 2, "router\ncontention", color=ORANGE,
             ha="center", va="center")
@@ -140,17 +148,21 @@ def realworld_scaling():
     fig, ax = plt.subplots(figsize=(12, 6.2))
     w = 0.36
 
+    # drop trailing zeros (0.500 -> 0.5) but keep one digit (1.000 -> 1.0)
     def fmt(v):
         s = f"{v:.3f}".rstrip("0")
         return s + "0" if s.endswith(".") else s
 
     for i, (topo, label, color) in enumerate(topologies):
+        # model only: k = 4 is 16 cores, k = 8 is 64 cores
         small = nm.routed_saturation(topo, "uniform_random", 4)
         large = nm.routed_saturation(topo, "uniform_random", 8)
+        # a gray 16-core bar next to a colored 64-core bar
         for x, v, c, cores in [(i - w / 2, small, GRAY, "16"), (i + w / 2, large, color, "64")]:
             ax.bar(x, v, w, color=c)
             ax.text(x, v + 0.02, fmt(v), ha="center", color=FG if c == GRAY else c)
             ax.text(x, 0.02, cores, ha="center", fontsize=16, color=FG if c == GRAY else BG)
+        # how many times lower the 64-core value is
         change = "same" if abs(small - large) < 1e-9 else f"÷{small / large:.0f}"
         ax.text(i, 1.17, change, ha="center", fontsize=24, color=color, weight="bold")
     ax.set_xticks(range(len(topologies)), [t[1] for t in topologies], fontsize=22)

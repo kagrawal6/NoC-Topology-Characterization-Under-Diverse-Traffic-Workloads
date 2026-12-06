@@ -29,6 +29,7 @@ class Torus(SimpleTopology):
     description = "Torus"
 
     def __init__(self, controllers):
+        # every controller gem5 created (the L1 caches and the directories)
         self.nodes = controllers
 
     def int_latency(self, options, span):
@@ -36,6 +37,7 @@ class Torus(SimpleTopology):
         torus is drawn flat (1 for neighbor links, k - 1 for wraparound)."""
         return options.link_latency
 
+    # called by gem5 to create the routers and links of the network
     def makeTopology(self, options, network, IntLink, ExtLink, Router):
         num_routers = options.num_cpus
         num_rows = options.mesh_rows
@@ -44,6 +46,7 @@ class Torus(SimpleTopology):
         link_latency = options.link_latency
         router_latency = options.router_latency
 
+        # one router per core
         routers = [
             Router(router_id=i, latency=router_latency)
             for i in range(num_routers)
@@ -52,6 +55,8 @@ class Torus(SimpleTopology):
 
         link_count = 0
         ext_links = []
+        # NI links: controller i goes to router i mod N, so cache i and
+        # directory i share router i
         for i, n in enumerate(self.nodes):
             ext_links.append(
                 ExtLink(
@@ -92,6 +97,7 @@ class Torus(SimpleTopology):
             )
             link_count += 1
 
+        # X links: each router to its east neighbor and back (last column wraps)
         for row in range(num_rows):
             for col in range(num_cols):
                 here, east = rid(row, col), rid(row, col + 1)
@@ -99,6 +105,7 @@ class Torus(SimpleTopology):
                 span = num_cols - 1 if wrap else 1
                 add(here, east, "East", "West", 1, span, 0, wrap)
                 add(east, here, "West", "East", 1, span, 0, wrap)
+        # Y links: each router to its north neighbor and back (last row wraps)
         for row in range(num_rows):
             for col in range(num_cols):
                 here, north = rid(row, col), rid(row + 1, col)

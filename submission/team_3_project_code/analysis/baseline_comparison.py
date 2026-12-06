@@ -44,8 +44,9 @@ import noc_model as nm
 
 ROOT = Path(__file__).resolve().parent.parent
 K = 4
-CEILING = 0.8
+CEILING = 0.8  # NI limit at 4 VCs (4 / 5)
 
+# (row key, printed name) for every predictor we compare
 MODELS = [
     ("pathlen", "Average-path-length bound (Singla 2014)"),
     ("bisection", "Bisection bound"),
@@ -62,6 +63,7 @@ def evaluate(path):
     simulated_saturation, and deadlock_rate (empty if no deadlock).
     """
     rows = []
+    # one CSV row per (topology, pattern) cell
     for r in csv.DictReader(open(path)):
         topo, pat = r["topology"], r["pattern"]
         routed = nm.routed_saturation(topo, pat, K)
@@ -69,7 +71,7 @@ def evaluate(path):
             "topology": topo,
             "pattern": pat,
             "sim": float(r["simulated_saturation"]),
-            "deadlock": r["deadlock_rate"] != "",
+            "deadlock": r["deadlock_rate"] != "",  # empty means it never deadlocked
             "pathlen": nm.path_length_bound(topo, pat, K),
             "bisection": nm.bisection_bound(topo, pat, K),
             "betweenness": nm.betweenness_saturation(topo, pat, K),
@@ -82,14 +84,17 @@ def evaluate(path):
 def score(rows, key):
     """(MAE, mean relative error in % of the simulated value) for one predictor."""
     mae = sum(abs(r[key] - r["sim"]) for r in rows) / len(rows)
+    # same error divided by the measured value, so it is in percent
     mape = 100 * sum(abs(r[key] - r["sim"]) / r["sim"] for r in rows) / len(rows)
     return mae, mape
 
 
 def main():
+    # argv[1]: saturation summary CSV (default: the Milestone 1 one)
     path = sys.argv[1] if len(sys.argv) > 1 else ROOT / "results" / "prelim_saturation_summary.csv"
     rows = evaluate(path)
 
+    # per-cell table, then the error of each predictor on two subsets of cells
     print(f"{'topology':9s} {'pattern':15s} {'sim':>6s}" + "".join(f" {k:>11s}" for k, _ in MODELS))
     for r in rows:
         tag = "  DEADLOCK" if r["deadlock"] else ""

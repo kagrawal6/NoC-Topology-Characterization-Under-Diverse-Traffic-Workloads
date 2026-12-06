@@ -43,6 +43,7 @@ packets and flits are the same thing here.
 import heapq
 from collections import defaultdict, deque
 
+# Garnet's synthetic traffic patterns (the --synthetic names in gem5)
 PATTERNS = [
     "uniform_random", "transpose", "bit_complement", "bit_reverse",
     "bit_rotation", "shuffle", "tornado", "neighbor",
@@ -66,6 +67,7 @@ def coords(i, k):
     return i % k, i // k
 
 
+# inverse of coords(): grid position back to the core id
 def idx(x, y, k):
     return y * k + x
 
@@ -81,19 +83,19 @@ def destination(name, s, k):
     """
     n = k * k
     x, y = coords(s, k)
-    if name == "transpose":
+    if name == "transpose":  # swap x and y
         return idx(y, x, k)
-    if name == "bit_complement":
+    if name == "bit_complement":  # mirror through the center of the grid
         return idx(k - x - 1, k - y - 1, k)
-    if name == "tornado":
+    if name == "tornado":  # k/2 - 1 steps to the right in the same row
         return idx((x + k // 2 - 1) % k, y, k)
-    if name == "neighbor":
+    if name == "neighbor":  # one step to the right in the same row
         return idx((x + 1) % k, y, k)
-    if name == "shuffle":
+    if name == "shuffle":  # rotate the bits of the core id left by one
         return s * 2 if s < n // 2 else s * 2 - n + 1
-    if name == "bit_reverse":
+    if name == "bit_reverse":  # write the id in binary and reverse the bits
         return int(format(s, f"0{n.bit_length() - 1}b")[::-1], 2)
-    if name == "bit_rotation":
+    if name == "bit_rotation":  # rotate the bits of the core id right by one
         return s // 2 if s % 2 == 0 else s // 2 + n // 2
     raise ValueError(name)
 
@@ -108,7 +110,9 @@ def traffic(name, k):
     """
     n = k * k
     if name == "uniform_random":
+        # every source spreads its 1 packet/cycle evenly over all n cores
         return {(s, d): 1.0 / n for s in range(n) for d in range(n)}
+    # permutation patterns: each source sends everything to one destination
     return {(s, destination(name, s, k)): 1.0 for s in range(n)}
 
 
@@ -120,16 +124,20 @@ def grid(k, wrap=False):
     adj = defaultdict(set)
     for i in range(k * k):
         x, y = coords(i, k)
+        # connect to the east, west, north, and south neighbors
         for dx, dy in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
             a, b = x + dx, y + dy
             if wrap:
+                # torus: stepping off one edge comes back in on the other
                 a, b = a % k, b % k
+            # mesh: neighbors outside the grid don't exist
             if 0 <= a < k and 0 <= b < k:
                 adj[i].add(idx(a, b, k))
     return adj
 
 
 def ring(n):
+    # router i is linked to i + 1, and router n - 1 back to router 0
     adj = defaultdict(set)
     for i in range(n):
         adj[i].add((i + 1) % n)
@@ -157,6 +165,7 @@ def flattened_butterfly(k):
     adj = defaultdict(set)
     for i in range(k * k):
         x, y = coords(i, k)
+        # every router links directly to all others in its row and its column
         adj[i].update(idx(x2, y, k) for x2 in range(k) if x2 != x)
         adj[i].update(idx(x, y2, k) for y2 in range(k) if y2 != y)
     return adj
@@ -190,6 +199,7 @@ def path_split(paths):
     """
     load = {}
     for p in paths:
+        # consecutive routers on the path are the directed channels it uses
         for a, b in zip(p, p[1:]):
             load[(a, b)] = load.get((a, b), 0.0) + 1.0 / len(paths)
     return load
@@ -202,7 +212,9 @@ def dimension_order_paths(s, d, k, wrap=False):
         if a == b:
             return [[]]
         if not wrap:
+            # mesh: only one way to go
             return [[1 if b > a else -1] * abs(b - a)]
+        # torus: hops going forward vs. backward around the ring
         fwd, bwd = (b - a) % k, (a - b) % k
         if fwd != bwd:
             return [[1] * fwd] if fwd < bwd else [[-1] * bwd]
@@ -214,6 +226,7 @@ def dimension_order_paths(s, d, k, wrap=False):
     paths = []
     for lx in legs(x, dx):
         for ly in legs(y, dy):
+            # walk the X leg, then the Y leg, recording every router visited
             p, cx, cy = [s], x, y
             for step in lx:
                 cx = (cx + step) % k
@@ -226,6 +239,8 @@ def dimension_order_paths(s, d, k, wrap=False):
 
 
 def dimension_order(k, wrap=False):
+    # XY routing as a route(s, d) function (XY on the Mesh, XY with the
+    # shorter direction on the Torus)
     return lambda s, d: path_split(dimension_order_paths(s, d, k, wrap))
 
 
@@ -241,12 +256,15 @@ def per_hop_random_mesh(k):
     def route(s, d):
         sx, sy = coords(s, k)
         dx, dy = coords(d, k)
+        # visit routers in order of distance from s, so all the flow arriving
+        # at a router is known before we split it onward
         order = sorted(range(n), key=lambda v: abs(coords(v, k)[0] - sx) + abs(coords(v, k)[1] - sy))
         flow, load = {s: 1.0}, {}
         for v in order:
             if v not in flow or v == d:
                 continue
             x, y = coords(v, k)
+            # productive ports: the ones that move the packet closer to d
             nxt = []
             if x != dx:
                 nxt.append(idx(x + (1 if dx > x else -1), y, k))
@@ -285,8 +303,10 @@ def bfs(adj, s):
         u = q.popleft()
         for v in adj[u]:
             if v not in dist:
+                # first time we reach v: it is one hop further than u
                 dist[v], count[v] = dist[u] + 1, 0
                 q.append(v)
+            # every shortest path to u extends to a shortest path to v
             if dist[v] == dist[u] + 1:
                 count[v] += count[u]
     return dist, count
@@ -303,7 +323,7 @@ def all_shortest_paths(adj, endpoints=None):
     Ring and Tree this is also what Garnet does, since the Tree has a single
     path and Ring ties at distance N/2 are broken at random (50/50).
     """
-    cache = {}
+    cache = {}  # router -> bfs() result, so each BFS runs only once
 
     def from_(r):
         if r not in cache:
@@ -351,7 +371,7 @@ def link_loads(T, route):
     flow on each directed channel. The result is in packets/cycle per channel
     when every core injects one packet per cycle.
     """
-    load = defaultdict(float)
+    load = defaultdict(float)  # missing channels have load 0
     for (s, d), w in T.items():
         # self traffic does not use any router-to-router links
         if s == d or w == 0:
@@ -374,6 +394,7 @@ def avg_hops(T, adj, endpoints):
     """Traffic-weighted average shortest-path hop count (self traffic = 0 hops)."""
     total = 0.0
     for (s, d), w in T.items():
+        # hop distance between the routers of the two cores, weighted by traffic
         total += w * bfs(adj, endpoints[s])[0][endpoints[d]]
     return total / sum(T.values())
 
@@ -400,6 +421,7 @@ def path_length_bound(topology, pattern, k):
     al. derive it for uniform traffic; we apply it to every pattern.
     """
     adj, endpoints = build(topology, k)
+    # each undirected link is two directed channels of capacity 1
     capacity = sum(len(adj[u]) for u in adj)
     h = avg_hops(traffic(pattern, k), adj, endpoints)
     return min(1.0, capacity / (k * k * h)) if h > 0 else 1.0
@@ -414,12 +436,16 @@ def bisection_cuts(topology, k):
     n = k * k
     topology = base_topology(topology)
     if topology in ("Mesh_XY", "Torus"):
+        # a vertical or horizontal cut through the middle crosses k links,
+        # or 2k on the torus because of the wraparound links
         per = k * (2 if topology == "Torus" else 1)
         return [({i for i in range(n) if coords(i, k)[0] < k // 2}, per),
                 ({i for i in range(n) if coords(i, k)[1] < k // 2}, per)]
     if topology == "Ring":
+        # any half of the ring, cut at two places (2 links)
         return [({(i + o) % n for i in range(n // 2)}, 2) for o in range(n // 2)]
     if topology == "Tree":
+        # left vs. right half of the leaves: cut one of the root's two links
         return [(set(range(n // 2)), 1)]
     raise ValueError(topology)
 
@@ -429,6 +455,7 @@ def bisection_bound(topology, pattern, k):
     T = traffic(pattern, k)
     best = 1.0
     for side, cap in bisection_cuts(topology, k):
+        # traffic crossing the cut in each direction
         fwd = sum(w for (s, d), w in T.items() if s in side and d not in side)
         bwd = sum(w for (s, d), w in T.items() if s not in side and d in side)
         if max(fwd, bwd) > 0:
@@ -447,6 +474,7 @@ def link_latency(topology, k, a, b):
     if topology == "TorusFolded":
         return 2
     if topology == "TorusUnfolded":
+        # the wraparound links are the ones joining column/row 0 and k - 1
         (ax, ay), (bx, by) = coords(a, k), coords(b, k)
         return k - 1 if max(abs(ax - bx), abs(ay - by)) == k - 1 else 1
     return 1
@@ -481,6 +509,7 @@ def capacity_saturation(topology, pattern, k, vcs=4):
     4 VCs this equals min(routed_saturation, 0.8).
     """
     load = link_loads(traffic(pattern, k), garnet_routing(topology, k))
+    # rate at which each link hits its own capacity; the smallest one wins
     links = min((link_capacity(link_latency(topology, k, *l), vcs) / g
                  for l, g in load.items() if g > 0), default=1.0)
     return min(injection_ceiling(vcs), links)
@@ -498,6 +527,7 @@ def routed_latency(topology, pattern, k, overhead, router_latency=1):
     """
     T = traffic(pattern, k)
     load = link_loads(T, garnet_routing(topology, k))
+    # each unit of load on a link costs one router plus that link's cycles
     cycles = sum(g * (router_latency + link_latency(topology, k, *l)) for l, g in load.items())
     return overhead + cycles / sum(T.values())
 
@@ -514,10 +544,11 @@ def shortest_latency(topology, pattern, k, overhead, router_latency=1):
     for (s, d), w in T.items():
         a = endpoints[s]
         if a not in dist_cache:
+            # Dijkstra from a; each hop costs a router plus the link latency
             dist, heap = {a: 0}, [(0, a)]
             while heap:
                 du, u = heapq.heappop(heap)
-                if du > dist[u]:
+                if du > dist[u]:  # stale heap entry, already found shorter
                     continue
                 for v in adj[u]:
                     dv = du + router_latency + link_latency(topology, k, u, v)
@@ -552,7 +583,8 @@ def garnet_paths(topology, k, s, d):
         return dimension_order_paths(s, d, k, wrap=topology == "Torus")
     adj, endpoints = build(topology, k)
     a, b = endpoints[s], endpoints[d]
-    to_b = bfs(adj, b)[0]
+    to_b = bfs(adj, b)[0]  # hop distance from every router to b
+    # depth-first walk that only takes hops getting one step closer to b
     paths, stack = [], [[a]]
     while stack:
         p = stack.pop()
@@ -569,6 +601,7 @@ def link_dimension(topology, k, a, b):
     if topology == "Ring":
         return 0
     if topology == "Torus":
+        # same row means an X link
         return 0 if coords(a, k)[1] == coords(b, k)[1] else 1
     return None
 
@@ -594,7 +627,7 @@ def channels(topology, k, path, dateline=False):
     on and after a dateline link while the packet stays in that dimension,
     class 0 otherwise (and again after turning into a new dimension).
     """
-    out, cls, dim = [], 0, None
+    out, cls, dim = [], 0, None  # current VC class and ring dimension
     for a, b in zip(path, path[1:]):
         if not dateline:
             out.append((a, b))
@@ -621,6 +654,7 @@ def channel_dependency_graph(topology, pattern, k, dateline=False):
     for (s, d), w in traffic(pattern, k).items():
         if s == d or w == 0:
             continue
+        # every path the routing could pick for this flow adds its dependencies
         for p in garnet_paths(topology, k, s, d):
             ch = channels(topology, k, p, dateline)
             for c in ch:
@@ -642,18 +676,22 @@ def find_cycle(graph):
         if root in state:
             continue
         state[root] = 1
+        # stack of (node, iterator over its remaining successors)
         stack = [(root, iter(graph[root]))]
         while stack:
             u, it = stack[-1]
             for v in it:
                 if state.get(v) == 1:
+                    # back edge: the cycle is the stack from v to u
                     nodes = [n for n, _ in stack]
                     return nodes[nodes.index(v):]
                 if v not in state:
+                    # go deeper into v; u's iterator resumes later
                     state[v] = 1
                     stack.append((v, iter(graph.get(v, ()))))
                     break
             else:
+                # all successors of u explored without a cycle
                 state[u] = 2
                 stack.pop()
     return None
@@ -671,6 +709,7 @@ def class_link_loads(topology, pattern, k):
             continue
         paths = garnet_paths(topology, k, s, d)
         for p in paths:
+            # tied paths are equally likely, so each gets 1 / len(paths)
             for ch in channels(topology, k, p, dateline=True):
                 load[ch] += w / len(paths)
     return load
@@ -684,6 +723,7 @@ def dateline_saturation(topology, pattern, k, vcs):
     ejection VCs are not split, so Theta_NI is unchanged.
     """
     per_class = class_link_loads(topology, pattern, k)
+    # add the two classes back together to get the load on each physical link
     total = defaultdict(float)
     for (a, b, _), g in per_class.items():
         total[(a, b)] += g

@@ -54,7 +54,9 @@ CONFIG = ROOT / "simulation" / "garnet_synth.py"
 RUN_DIR = ROOT / "results" / "runs"
 
 TOPOLOGIES = ["Mesh_XY", "Torus", "Ring", "Tree"]
+# topologies that read --mesh-rows; the others get --mesh-rows=0
 GRID_TOPOLOGIES = {"Mesh_XY", "Torus", "TorusUnfolded", "TorusFolded"}
+# topologies whose files know what to do with --dateline
 DATELINE_TOPOLOGIES = {"Ring", "Torus", "TorusUnfolded", "TorusFolded"}
 TICKS_PER_CYCLE = 1000  # 1 ps ticks, 1 GHz clocks
 PATTERNS = [
@@ -104,6 +106,7 @@ def parse_block(text):
     """Pull the STATS values out of one stats.txt block (None if missing/nan)."""
     out = {}
     for key, stat in STATS.items():
+        # stats.txt lines look like "<stat name>   <value>   # description"
         m = re.search(rf"^{re.escape(stat)}\s+(\S+)", text, re.MULTILINE)
         out[key] = float(m.group(1)) if m and m.group(1) != "nan" else None
     for key in COUNTS:
@@ -115,6 +118,7 @@ def parse_block(text):
 def parse_stats(path):
     """One dict per stats dump (warm-up and windows produce several)."""
     text = path.read_text() if path.exists() else ""
+    # gem5 appends one block per stats dump; [1:] skips the text before the first
     blocks = [parse_block(b) for b in text.split(BLOCK_START)[1:]]
     return [b for b in blocks if b["sim_ticks"]]
 
@@ -127,6 +131,7 @@ def combine(blocks):
     """
     if len(blocks) == 1:
         return dict(blocks[0])
+    # counts and time just add up over the blocks
     out = {"sim_ticks": sum(b["sim_ticks"] for b in blocks)}
     for key in COUNTS:
         out[key] = sum(b[key] for b in blocks)
@@ -161,9 +166,10 @@ def run_one(topology, pattern, rate, seed, args):
     """Run one gem5 simulation and return its CSV row (never raises on failure)."""
     outdir = ROOT / args.run_dir / run_tag(topology, pattern, rate, seed, args)
     total_cycles = args.warmup_cycles + args.sim_cycles
+    # build the gem5 command line: gem5 options first, then the config script's
     cmd = [str(GEM5_BIN), "-q", f"--outdir={outdir}"]
     if not args.dump_config:
-        cmd += ["--dump-config=", "--json-config="]
+        cmd += ["--dump-config=", "--json-config="]  # skip the ~2 MB config files
     cmd += [
         str(CONFIG),
         "--network=garnet",
@@ -173,7 +179,7 @@ def run_one(topology, pattern, rate, seed, args):
         f"--mesh-rows={args.mesh_rows if topology in GRID_TOPOLOGIES else 0}",
         f"--synthetic={pattern}",
         f"--injectionrate={rate}",
-        "--inj-vnet=0",
+        "--inj-vnet=0",  # vnet 0 only: every packet is 1 flit
         # The tester stops when curTick() >= sim_cycles, so pass ticks.
         f"--sim-cycles={total_cycles * TICKS_PER_CYCLE}",
         f"--vcs-per-vnet={args.vcs}",
@@ -191,6 +197,7 @@ def run_one(topology, pattern, rate, seed, args):
     if args.dateline:
         cmd.append("--dateline")
 
+    # run gem5 and wait for it (each worker thread handles one run at a time)
     row = {"topology": topology, "pattern": pattern, "rate": rate}
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT,
@@ -206,6 +213,7 @@ def run_one(topology, pattern, rate, seed, args):
     if row["status"] != "ok":
         outdir.mkdir(parents=True, exist_ok=True)
         (outdir / "stderr.txt").write_text(stderr[-4000:])
+    # gem5 reports latencies in ticks; convert to cycles
     for key in ("avg_latency", "avg_network_latency", "avg_queueing_latency"):
         if row[key] is not None:
             row[key] /= TICKS_PER_CYCLE
@@ -214,7 +222,7 @@ def run_one(topology, pattern, rate, seed, args):
     def per_core_cycle(count, ticks):
         return count / (args.num_cpus * ticks / TICKS_PER_CYCLE)
 
-    measured = blocks and row["sim_ticks"]
+    measured = blocks and row["sim_ticks"]  # False if gem5 never dumped stats
     row["throughput"] = (per_core_cycle(row["packets_received"], row["sim_ticks"])
                          if measured else None)
 
@@ -233,6 +241,8 @@ def run_one(topology, pattern, rate, seed, args):
         "min_window_throughput": None,
         "last_window_throughput": None,
     })
+    # with windows, keep the worst and the last window's throughput (a
+    # deadlocked network drops to ~0 in some window)
     if args.window_cycles and blocks:
         window_thr = [per_core_cycle(b["packets_received"], b["sim_ticks"]) for b in blocks]
         row["min_window_throughput"] = min(window_thr)
@@ -269,6 +279,7 @@ def main():
                    help="keep gem5's config.ini/config.json in each run dir (~2 MB)")
     args = p.parse_args()
 
+    # check the options before starting hundreds of gem5 runs
     out = ROOT / args.out
     if out.exists() and not args.force:
         sys.exit(f"{out} exists; pass --force to overwrite or choose another --out")
@@ -280,8 +291,10 @@ def main():
         sys.exit(f"missing {GEM5_BIN}; build gem5 first")
     link_topologies()
 
+    # every combination of topology, pattern, rate, and seed is one gem5 run
     points = list(itertools.product(args.topologies, args.patterns, args.rates, args.seeds))
     rows = []
+    # threads are enough here: each one just waits on its own gem5 process
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = [pool.submit(run_one, t, pat, r, s, args) for t, pat, r, s in points]
         for i, fut in enumerate(as_completed(futures), 1):
@@ -291,6 +304,7 @@ def main():
                   f"lat={rows[-1]['avg_latency']} {rows[-1]['status']}",
                   flush=True)
 
+    # runs finish in random order; sort so the CSV is the same every time
     out.parent.mkdir(parents=True, exist_ok=True)
     rows.sort(key=lambda r: (r["topology"], r["pattern"], r["rate"],
                              -1 if r["seed"] is None else r["seed"]))

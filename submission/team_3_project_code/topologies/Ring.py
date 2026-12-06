@@ -27,13 +27,16 @@ class Ring(SimpleTopology):
     description = "Ring"
 
     def __init__(self, controllers):
+        # every controller gem5 created (the L1 caches and the directories)
         self.nodes = controllers
 
+    # called by gem5 to create the routers and links of the network
     def makeTopology(self, options, network, IntLink, ExtLink, Router):
         num_routers = options.num_cpus
         link_latency = options.link_latency
         router_latency = options.router_latency
 
+        # one router per core
         routers = [
             Router(router_id=i, latency=router_latency)
             for i in range(num_routers)
@@ -42,6 +45,8 @@ class Ring(SimpleTopology):
 
         link_count = 0
         ext_links = []
+        # NI links: controller i goes to router i mod N, so cache i and
+        # directory i share router i
         for i, n in enumerate(self.nodes):
             ext_links.append(
                 ExtLink(
@@ -59,6 +64,8 @@ class Ring(SimpleTopology):
         # one link pair per neighboring router pair: clockwise and back
         for i in range(num_routers):
             nxt = (i + 1) % num_routers
+            # patched gem5 only: the ring is dimension 0, and the link between
+            # router N-1 and router 0 is the dateline
             classes = (
                 {"vc_class_dim": 0, "dateline": nxt == 0} if dateline else {}
             )
@@ -74,7 +81,7 @@ class Ring(SimpleTopology):
                         src_outport=out_dir,
                         dst_inport=in_dir,
                         latency=link_latency,
-                        weight=1,
+                        weight=1,  # equal weights: routing takes the fewest hops
                         **classes,
                     )
                 )

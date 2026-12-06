@@ -42,9 +42,10 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
 OUT = ROOT / "figures" / "report"
 K = 4
-COL, PAGE = 3.5, 7.16
+COL, PAGE = 3.5, 7.16  # IEEE column and page width in inches
 UNIT = "packets/node/cycle"
 
+# small fonts so the figures match the 10 pt text of the paper
 plt.rcParams.update({
     "font.size": 7.5, "axes.titlesize": 8, "axes.labelsize": 7.5,
     "xtick.labelsize": 7, "ytick.labelsize": 7, "legend.fontsize": 6.5,
@@ -53,6 +54,7 @@ plt.rcParams.update({
 })
 
 
+# write one figure to figures/report/ as a PDF and free its memory
 def save(fig, name):
     OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / name, bbox_inches="tight", pad_inches=0.02)
@@ -64,6 +66,7 @@ def topologies():
     """Fig. 1: graphs with links colored by plain edge betweenness."""
     fig, axes = plt.subplots(1, 4, figsize=(PAGE, 1.75),
                              gridspec_kw={"width_ratios": [1, 1, 1, 1.9]})
+    # bisection widths from noc_model.bisection_cuts (same as Table I)
     bisection = {"Mesh 4x4": 4, "Torus 4x4": 8, "Ring 16": 2, "Binary Tree (16 leaves)": 1}
     titles = {"Mesh 4x4": "Mesh 4x4", "Torus 4x4": "Torus 4x4", "Ring 16": "Ring 16",
               "Binary Tree (16 leaves)": "Binary tree (16 leaves + 15 switches)"}
@@ -72,8 +75,10 @@ def topologies():
         m = metrics(G, endpoints)
         eb = nx.edge_betweenness_centrality(G, normalized=True)
         edges = list(G.edges())
+        # betweenness keyed by edge in whichever direction networkx stored it
         ecol = {e: eb[e] if e in eb else eb[e[::-1]] for e in edges}
         kw = dict(ax=ax, edge_cmap=plt.cm.plasma, edge_vmin=0, edge_vmax=0.6)
+        # draw the torus wraparound links as arcs so they don't overlap the grid
         if name.startswith("Torus"):
             straight = [e for e in edges if abs(pos[e[0]][0] - pos[e[1]][0])
                         + abs(pos[e[0]][1] - pos[e[1]][1]) == 1]
@@ -86,6 +91,7 @@ def topologies():
                                    arrowstyle="-", **kw)
         else:
             nx.draw_networkx_edges(G, pos, width=1.6, edge_color=[ecol[e] for e in edges], **kw)
+        # cores as orange circles, Tree switches as gray squares
         core = [v for v in G if v in endpoints]
         switch = [v for v in G if v not in endpoints]
         nx.draw_networkx_nodes(G, pos, nodelist=core, ax=ax, node_size=45,
@@ -108,6 +114,7 @@ def topologies():
 def transpose():
     """Undirected view of directed loads: each segment shows its busier direction."""
     T = nm.traffic("transpose", K)
+    # the same traffic under XY routing vs. the even split betweenness assumes
     routes = [("Garnet XY routing (our model)", nm.garnet_routing("Mesh_XY", K)),
               ("Even split over shortest paths\n(betweenness)",
                nm.all_shortest_paths(*nm.build("Mesh_XY", K)))]
@@ -117,11 +124,13 @@ def transpose():
         load = nm.link_loads(T, route)
         peak = max(load.values())
         adj = nm.grid(K)
+        # each undirected link once, colored and sized by its busier direction
         for a, b in [(a, b) for a in sorted(adj) for b in adj[a] if a < b]:
             w = max(load.get((a, b), 0.0), load.get((b, a), 0.0))
             (x0, y0), (x1, y1) = nm.coords(a, K), nm.coords(b, K)
             ax.plot([x0, x1], [y0, y1], color=cmap(0.15 + 0.85 * w / vmax) if w else "0.85",
                     lw=0.8 + 2.2 * w / vmax, solid_capstyle="round", zorder=1)
+            # write the load next to the busiest links
             if abs(w - peak) < 1e-9:
                 ax.text((x0 + x1) / 2 + (0.13 if x0 == x1 else 0),
                         (y0 + y1) / 2 + (0.13 if y0 == y1 else 0),
@@ -129,7 +138,7 @@ def transpose():
                         weight="bold", zorder=3)
         for i in range(K * K):
             x, y = nm.coords(i, K)
-            diag = x == y
+            diag = x == y  # cores on the diagonal send to themselves under transpose
             ax.plot(x, y, "o", ms=8, color="white" if not diag else "0.85",
                     markeredgecolor="black", markeredgewidth=0.6, zorder=2)
             ax.text(x, y, str(i), fontsize=5.5, ha="center", va="center", zorder=3)
@@ -156,6 +165,7 @@ def wire_latency():
                ("TorusFolded", "Torus, folded (all 2 cycles)", "#8c564b")]
     fig, ax = plt.subplots(figsize=(COL, 1.9))
     width = 0.2
+    # bars are gem5, black ticks are the model, grouped by pattern
     for j, (topo, label, color) in enumerate(configs):
         d = w[w.topology == topo].set_index("pattern")
         x = np.arange(len(pats)) + (j - 1.5) * width
@@ -177,6 +187,8 @@ def accuracy():
               ("routed", "Routing-aware busiest link"),
               ("ours_cap", "Routing-aware + endpoint cap")]
     fig, axes = plt.subplots(1, 3, figsize=(PAGE, 2.15), sharey=True)
+    # Mesh transpose is circled: betweenness misses it because XY routing
+    # puts the traffic on fewer links than an even split would
     mt = b[(b.topology == "Mesh_XY") & (b.pattern == "transpose")].iloc[0]
     for ax, (col, title) in zip(axes, panels):
         err = (b[col] - b["sim"]).abs().mean()
@@ -210,11 +222,13 @@ def endpoint():
     frames += [pd.read_csv(RESULTS / f"neighbor_vc{v}.csv") for v in (1, 2, 8, 16)]
     df = pd.concat(frames, ignore_index=True)
     vcs = [1, 2, 4, 8, 16]
+    # NI limit line, then measured neighbor saturation per topology
     ax.plot(vcs, [min(1.0, v / 5) for v in vcs], "-", color="0.3", lw=1.0,
             label="min(1, VCs/5)", zorder=1)
     for i, topo in enumerate(nm.TOPOLOGIES):
         sat = [saturation_by_seed(df[(df.topology == topo) & (df.vcs == v)])
                ["simulated_saturation"].iloc[0] for v in vcs]
+        # small horizontal offset per topology so overlapping markers stay visible
         ax.plot(np.array(vcs) * (1 + 0.06 * (i - 1.5)), sat, MARKERS[topo], ms=3.5,
                 color=COLORS[topo], markeredgecolor="black", markeredgewidth=0.3,
                 label=LABELS[topo], zorder=3)
@@ -232,6 +246,7 @@ def endpoint():
                               ("uniform_random", "uniform", COLORS["Mesh_XY"])]:
         g = d[(d.topology == "Mesh_XY") & (d.pattern == pat)].sort_values("rate")
         ax.plot(g["rate"], g["throughput"], "-", color=color, lw=1.3, label=f"gem5, {label}")
+    # where Mesh uniform levels off, well below the bound of 1.0
     u = d[(d.topology == "Mesh_XY") & (d.pattern == "uniform_random") & (d.rate >= 0.8)]
     plateau = u["throughput"].mean()
     ax.axhline(1.0, ls="--", color="black", lw=0.8)
@@ -252,6 +267,7 @@ def endpoint():
     width = 0.26
     for j, v in enumerate([4, 8, 16]):
         r = s[s.vcs == v].set_index("topology")
+        # how close gem5 gets to the routing-aware bound
         ratio = [r.loc[t, "sim"] / r.loc[t, "theta_star"] for t in topos]
         x = np.arange(len(topos)) + (j - 1) * width
         ax.bar(x, ratio, width, color=["#c6dbef", "#6baed6", "#2171b5"][j], label=f"{v} VCs")
@@ -274,6 +290,7 @@ def deadlock():
     axes[0].set_title(f"(a) Ring CDG, uniform traffic:\ncycle of {len(cycle)} channels (red)")
     draw_ring_cdg(axes[1], dateline=True)
     axes[1].set_title("(b) With dateline VC classes:\nacyclic")
+    # draw_ring_cdg's text is sized for figures/cdg.png, so shrink it here
     for ax in axes[:2]:
         for t in ax.texts:
             t.set_fontsize(5)
@@ -305,6 +322,7 @@ def deadlock():
 
 
 if __name__ == "__main__":
+    # Figs. 1 to 6 in order
     topologies()
     transpose()
     wire_latency()

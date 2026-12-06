@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
 K = 4             # 4x4 grid, 16 cores
 MAX_RATE = 1.0    # top of the sweep; never-saturating cells are set to this
-VCS = [1, 2, 4, 8, 16]
+VCS = [1, 2, 4, 8, 16]  # VC counts in the neighbor VC sweep
 
 
 def saturation_by_seed(df):
@@ -58,9 +58,11 @@ def saturation_by_seed(df):
     df = df.copy()
     df.loc[df["deadlock_panic"], "throughput"] = 0.0
     parts = []
+    # summarize() expects one run per rate, so apply it to each seed separately
     for seed, g in df.groupby("seed"):
         s = summarize(g)
         s["seed"] = seed
+        # NaN saturation = never unstable in the sweep; record it at MAX_RATE
         s["censored"] = s["simulated_saturation"].isna()
         s["simulated_saturation"] = s["simulated_saturation"].fillna(MAX_RATE)
         parts.append(s)
@@ -75,6 +77,7 @@ def main_sweep():
     """
     print("=== Main sweep: saturation over 3 seeds, 5k warm-up, rates to 1.0 ===")
     per_seed = saturation_by_seed(pd.read_csv(RESULTS / "main_sweep.csv"))
+    # collapse the 3 seeds of each cell into one row (mean and spread)
     g = per_seed.groupby(["topology", "pattern"])
     s = g.agg(avg_hops=("avg_hops", "mean"),
               zero_load_latency=("zero_load_latency", "mean"),
@@ -86,11 +89,13 @@ def main_sweep():
               censored_seeds=("censored", "sum"),
               deadlock_rate=("deadlock_rate", "min")).reset_index()
 
+    # add the Milestone 1 result for the same cell, for comparison
     m1 = pd.read_csv(RESULTS / "prelim_saturation_summary.csv")
     s = s.merge(m1[["topology", "pattern", "simulated_saturation"]]
                 .rename(columns={"simulated_saturation": "m1_saturation"}),
                 on=["topology", "pattern"])
 
+    # and the 100k-cycle runs, to check that 20k cycles were long enough
     long_csv = RESULTS / "long_runs_100k.csv"
     if long_csv.exists():
         long = saturation_by_seed(pd.read_csv(long_csv))
@@ -106,6 +111,7 @@ def main_sweep():
             if c in s.columns]
     print(s[cols].round(3).to_string(index=False))
 
+    # cells where the 3 seeds disagree on the saturation rate
     spread = s["simulated_saturation_max"] - s["simulated_saturation_min"]
     print(f"\ncells whose saturation differs across seeds: {(spread > 0).sum()} / {len(s)}"
           f" (max spread {spread.max():.3f})")
@@ -114,9 +120,11 @@ def main_sweep():
     if len(changed):
         print(changed[["topology", "pattern", "m1_saturation", "simulated_saturation"]]
               .round(3).to_string(index=False))
+    # Milestone 1 stopped at 0.8, so it could not see saturation above that
     censored_m1 = s[(s["predicted_saturation"] >= 0.8) & (s["deadlock_rate"].isna())]
     print(f"cells predicted >= 0.8 (censored by the Milestone 1 sweep end): {len(censored_m1)}")
     if "long100k_saturation" in s.columns:
+        # the long runs used seed 1 only, so compare against seed 1
         seed1 = per_seed[per_seed["seed"] == 1][["topology", "pattern", "simulated_saturation"]]
         both = s.merge(seed1.rename(columns={"simulated_saturation": "seed1"}),
                        on=["topology", "pattern"])
@@ -139,6 +147,7 @@ def injection_ceiling():
     predicts 1.0 everywhere; whatever limit shows up here is the NI ceiling.
     """
     print("\n=== Neighbor VC sweep: neighbor-traffic saturation vs. VCs per vnet ===")
+    # the 4-VC neighbor runs are already in the main sweep (seed 1)
     frames = [pd.read_csv(RESULTS / "main_sweep.csv").query("pattern == 'neighbor' and seed == 1")]
     for v in VCS:
         path = RESULTS / f"neighbor_vc{v}.csv"
@@ -147,7 +156,7 @@ def injection_ceiling():
     df = pd.concat(frames, ignore_index=True)
     rows = []
     for (topo, vcs), g in df.groupby(["topology", "vcs"]):
-        s = saturation_by_seed(g).iloc[0]
+        s = saturation_by_seed(g).iloc[0]  # one seed, one pattern -> one row
         rows.append({"topology": topo, "vcs": vcs,
                      "saturation": s["simulated_saturation"],
                      "censored": s["censored"],
@@ -176,6 +185,7 @@ def deadlock_stress():
         return None
     df = pd.concat(frames, ignore_index=True)
     df["collapsed"] = collapsed(df)
+    # deadlocked runs out of 5 seeds, for every topology, VC count, and rate
     t = (df.groupby(["topology", "vcs", "rate"])
          .agg(runs=("seed", "count"),
               deadlock_panic=("deadlock_panic", "sum"),
@@ -184,6 +194,7 @@ def deadlock_stress():
               min_window=("min_window_throughput", "min"))
          .reset_index())
     print(t.round(3).to_string(index=False))
+    # same, summed over all rates
     s = (df.groupby(["topology", "vcs"])
          .agg(runs=("seed", "count"), deadlock_panic=("deadlock_panic", "sum"),
               collapsed=("collapsed", "sum")).reset_index())
@@ -193,6 +204,7 @@ def deadlock_stress():
 
 
 def main():
+    # each function prints one section; main_sweep also writes the summary CSV
     main_sweep()
     injection_ceiling()
     deadlock_stress()

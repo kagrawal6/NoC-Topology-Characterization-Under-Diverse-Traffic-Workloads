@@ -67,6 +67,8 @@ from m5.defines import buildEnv
 from m5.objects import *
 from m5.util import addToPath
 
+# gem5's configs/ folder (gem5 sits next to simulation/ in the repo root), so
+# that gem5's own common/ and ruby/ config helpers can be imported below
 GEM5_CONFIGS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "gem5",
@@ -199,6 +201,8 @@ if args.seed is not None:
 
     seedRandom(args.seed)
 
+# one synthetic traffic generator per core; each sends packets to the
+# directories at --injectionrate following the --synthetic pattern
 cpus = [
     GarnetSyntheticTraffic(
         num_packets_max=args.num_packets_max,
