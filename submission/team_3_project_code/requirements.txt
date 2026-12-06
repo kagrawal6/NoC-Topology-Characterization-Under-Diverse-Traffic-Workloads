@@ -8,5 +8,5 @@ numpy==2.5.5
 pandas==3.1.1
 scipy==1.18.1
 
-# Only needed to build gem5 (see README section 4).
+# Only needed to build gem5 (see the Setup section of README.md).
 SCons==4.11.1

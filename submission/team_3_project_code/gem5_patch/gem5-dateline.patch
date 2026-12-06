@@ -19,7 +19,7 @@ Base:   gem5 25.1.0.1, commit f5c5a6e390f55dd5984977815bf9d0bd05da6945
 Size:   8 files under src/mem/ruby/network/garnet/, 104 lines added (93 not
         counting blank lines) and 13 removed.
 Apply:  cd gem5 && git apply ../gem5_patch/gem5-dateline.patch
-        then rebuild gem5 (see README.md, section 4).
+        then rebuild gem5 (see the Setup section of README.md).
 
 What it does. Garnet normally lets a packet take any free VC of its virtual
 network on every hop, so a ring or torus can deadlock. With this patch a
